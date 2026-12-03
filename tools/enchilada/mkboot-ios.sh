@@ -21,6 +21,13 @@ CMDLINE=${CMDLINE:-"bergamotafb_keepon=1 bergamotafb_noconsole=1 debug=0xc seria
 case " $CMDLINE " in *" bergamotacharger=2 "*|*" bergamotatouch=1 "*|*" bergamotakeys=1 "*) echo "refusing: Poco F1 board writes on a OnePlus 6" >&2; exit 1 ;; esac
 mkdir -p enxerto/out
 python3 -I tools/mkadt.py "$ADT" --board enchilada --highmem --display-scale 2 --identity d22ap --points 414x896
+# GPU=1: Adreno 630 firmware in the ADT (research/gpu-fw: linux-firmware a630_gmu/sqe, the OnePlus 6 zap from
+# sdm845-mainline/firmware-oneplus-sdm845 split by tools/zap-split.py), kernel GPU stage 8 and the bglrender launcher.
+if [ "${GPU:-0}" = 1 ]; then
+	python3 -I tools/adt-gpufw.py "$ADT" "${ADT%.adt}-gpufw.adt" --fw research/gpu-fw/dl --zap research/gpu-fw/zap
+	ADT=${ADT%.adt}-gpufw.adt
+	CMDLINE="${CMDLINE/bergamotagpu=0/bergamotagpu=8} bglrender=1"
+fi
 python3 -I tools/mkpayload.py "$KERNEL" "$ADT" enxerto/out/payload-enchilada-ios18.bin --cmdline "$CMDLINE"
 BOARD=enchilada CHARGER=0 CHARGE=0 enxerto/build.sh "$PWD/enxerto/out/payload-enchilada-ios18.bin" >/dev/null
 cp enxerto/out/enxerto-boot.img "$OUT"

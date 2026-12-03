@@ -17,7 +17,7 @@ cd "$(dirname "$0")/../.."
 KERNEL=${1:?kernel Mach-O}
 OUT=${2:-enxerto/out/enchilada-kerneltest.img}
 ADT=enxerto/out/enchilada-hi.adt
-CMDLINE=${CMDLINE:-"bergamotaearlyfb=1 bergamotafbcon=1 debug=0xc serial=3 cpus=1 keepsyms=1 -noprogress rd=ufsroot0 wdt=-1 wdt_test=no_user_checkin bergamotalog=0 bergamotapanicreboot=0 bergamotatouch=0 bergamotakeys=0 bergamotausb=0 bergamotacharger=1 bergamotabattery=0 bergamotagpu=0 bergamotawlan=0 bergamotabt=0 bergamotaslpi=0 bergamotamss=0 bergamotampss=0 bergamotasensors=0 bergamotacpufreq=0"}
+CMDLINE=${CMDLINE:-"bergamotaearlyfb=1 bergamotafbcon=1 debug=0xc serial=3 cpus=1 keepsyms=1 -noprogress rd=ufsroot0 wdt=-1 wdt_test=no_user_checkin bergamotalog=0 bergamotapanicreboot=0 bergamotatouch=0 bergamotakeys=0 bergamotausb=0 bergamotacharger=1 bergamotabattery=0 bergamotagpu=0 bergamotawlan=0 bergamotabt=0 bergamotaslpi=0 bergamotamss=0 bergamotampss=0 bergamotasensors=0 bergamotacpufreq=off"}
 case " $CMDLINE " in *" ufsrw=1 "*|*" rootrw=1 "*) echo "refusing: writable storage in a test boot" >&2; exit 1 ;; esac
 mkdir -p enxerto/out
 python3 -I tools/mkadt.py "$ADT" --board enchilada --highmem

@@ -9,14 +9,15 @@
 #           bergamotabattery=0 (the OnePlus 6 gauge is a bq27411 on I2C, not the PMI8998 FG), no DDR vote
 #   off     touch/keys (Poco F1 parts; enchilada drivers to come), GPU (no firmware ADT yet), modem, DSPs,
 #           Wi-Fi, BT, sensors; bergamotapanicreboot=0 and no watchdog so a panic stays on screen
-#   debug   bergamotaearlyfb=1 bergamotafbcon=1 (first: only 256 chars are scanned): kernel log on the panel
+#   debug   bergamotaearlyfb=1 (first: only 256 chars are scanned) for early marks/panics; bergamotafb_noconsole=1 so the
+#           GUI is not covered (CMDLINE=... with bergamotafbcon=1 instead puts the whole kernel log on the panel)
 #           until the GUI draws over it
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 KERNEL=${1:?kernel Mach-O}
 OUT=${2:-enxerto/out/enchilada-ios18.img}
 ADT=enxerto/out/enchilada-hi-2x-xr.adt
-CMDLINE=${CMDLINE:-"bergamotaearlyfb=1 bergamotafbcon=1 debug=0xc serial=3 cpus=8 -noprogress rd=ufsroot0 unentitled_ios_sim_launch=1 ignition_level=1 wdt_test=no_user_checkin ufsrw=1 rootrw=1 launchd_unsecure_cache=1 wdt=-1 bergamotafb_hz=60 bergamotafb_copyearly=1 bergamotafb_vsync=1 bergamotafb_scale=2 bergamotausb=2 bergamotabattery=0 bergamotacharger=1 bergamotaarm64e=1 launchd_disable_all_timeouts=1 bergamotacores=0xf1 ufswait=1 bergamotapanicreboot=0 bergamotatouch=0 bergamotakeys=0 bergamotagpu=0 bergamotawlan=0 bergamotabt=0 bergamotaslpi=0 bergamotamss=0 bergamotampss=0 bergamotasensors=0"}
+CMDLINE=${CMDLINE:-"bergamotaearlyfb=1 bergamotafb_noconsole=1 debug=0xc serial=3 cpus=8 -noprogress rd=ufsroot0 unentitled_ios_sim_launch=1 ignition_level=1 wdt_test=no_user_checkin ufsrw=1 rootrw=1 launchd_unsecure_cache=1 wdt=-1 bergamotafb_hz=60 bergamotafb_copyearly=1 bergamotafb_vsync=1 bergamotafb_scale=2 bergamotausb=2 bergamotabattery=0 bergamotacharger=1 bergamotaarm64e=1 launchd_disable_all_timeouts=1 bergamotacores=0xf1 ufswait=1 bergamotapanicreboot=0 bergamotatouch=0 bergamotakeys=0 bergamotagpu=0 bergamotawlan=0 bergamotabt=0 bergamotaslpi=0 bergamotamss=0 bergamotampss=0 bergamotasensors=0"}
 case " $CMDLINE " in *" bergamotacharger=2 "*|*" bergamotatouch=1 "*|*" bergamotakeys=1 "*) echo "refusing: Poco F1 board writes on a OnePlus 6" >&2; exit 1 ;; esac
 mkdir -p enxerto/out
 python3 -I tools/mkadt.py "$ADT" --board enchilada --highmem --display-scale 2 --identity d22ap --points 414x896

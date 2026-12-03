@@ -1,0 +1,27 @@
+diff --git a/iokit/Kernel/arm/BergamotaFramebuffer.cpp b/iokit/Kernel/arm/BergamotaFramebuffer.cpp
+--- a/iokit/Kernel/arm/BergamotaFramebuffer.cpp
++++ b/iokit/Kernel/arm/BergamotaFramebuffer.cpp
+@@ -3846,6 +3846,23 @@
+ 	case kBergamotaFBRequestPowerChange:
+ 		if (args->scalarInputCount >= 1) {
+ 			bool off = args->scalarInput[0] == 0;
++			{
++				/*
++				 * bergamotafb_keepon=1: ignore display-off requests and keep the last frame on the panel.
++				 * Boards without working input (OnePlus 6 bring-up) cannot wake the display again, and
++				 * the lock screen turns it off after ~10 s whatever the auto-lock setting says.
++				 */
++				static int keepon = -1;
++				if (keepon < 0) {
++					int v = 0;
++					PE_parse_boot_argn("bergamotafb_keepon", &v, sizeof(v));
++					keepon = v ? 1 : 0;
++				}
++				if (off && keepon) {
++					IOLog("BERGAMOTA FB: display off ignored (bergamotafb_keepon=1)\n");
++					break;
++				}
++			}
+ 			IOLockLock(fFB->fLock);
+ 			if (off != fFB->fPowerOff) {
+ 				fFB->fPowerOff = off;

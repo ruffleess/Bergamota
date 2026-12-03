@@ -1,7 +1,7 @@
 #pragma once
 /*
  * Board selection: build.sh passes -DBOARD_BERYLLIUM for the Poco F1
- * (xiaomi beryllium, SDM845); the default is sweet (SM7150).
+ * (xiaomi beryllium, SDM845), -DBOARD_ENCHILADA for the OnePlus 6 (SDM845); the default is sweet (SM7150).
  * Every value comes from the board's mainline/downstream device tree.
  */
 #if defined(BOARD_BERYLLIUM)
@@ -12,6 +12,19 @@
 #define FB_H			2246
 /* sdm845 imem@146bf000, restart_reason@65c */
 #define IMEM_RESTART_REASON	0x146bf65cUL
+#elif defined(BOARD_ENCHILADA)
+#define BOARD_NAME		"enchilada"
+/* OnePlus 6 (SDM845): mainline sdm845-oneplus-common.dtsi cont_splash_mem splash@9d400000,
+ * simple-framebuffer 1080x2280 (sdm845-oneplus-enchilada.dts) */
+#define FB_BASE			0x9d400000UL
+#define FB_W			1080
+#define FB_H			2280
+/* sdm845 imem@146bf000, restart_reason@65c (same SoC as beryllium; ios-fajita confirms on the 6T) */
+#define IMEM_RESTART_REASON	0x146bf65cUL
+/* Download window (bergamota.c): beryllium's 0xb8000000 + 1 GiB would run over the OnePlus
+ * rmtfs-region@f5b00000 (modem shared memory, sdm845-oneplus-common.dtsi). End it below that. */
+#define DL_BASE			0xb8000000UL
+#define DL_SIZE			0x3d000000UL	/* 976 MiB, ends 0xf5000000 */
 #else
 #define BOARD_NAME		"sweet"
 /* reserved-memory cont_splash_region@9c000000 */

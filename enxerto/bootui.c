@@ -38,6 +38,8 @@
 
 #ifdef BOARD_BERYLLIUM
 #define DEVICE_NAME	"POCO F1"
+#elif defined(BOARD_ENCHILADA)
+#define DEVICE_NAME	"ONEPLUS 6"
 #else
 #define DEVICE_NAME	"REDMI NOTE 10 PRO"
 #endif

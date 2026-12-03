@@ -39,8 +39,10 @@
  * It overlaps xnu's default zero-copy low pool (0xb0400000 + 252 MiB), which xnu only touches
  * after the buffer is dead (the loader has copied everything out by then).
  */
+#ifndef DL_BASE			/* board.h may narrow it (enchilada: rmtfs at 0xf5b00000) */
 #define DL_BASE		0xb8000000UL
 #define DL_SIZE		0x40000000UL	/* 1 GiB */
+#endif
 #define DL_MIN		0x04000000UL	/* refuse to run with less than 64 MiB */
 
 #define RESTART_BOOTLOADER	0x77665500U

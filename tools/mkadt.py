@@ -2,7 +2,7 @@
 """Build the minimal Apple Device Tree that the BERGAMOTA xnu needs to boot.
 
 Only what the early boot path actually reads (see NOTES.md); every MMIO
-address comes from the sweet live FDT. Usage:  mkadt.py OUT.adt [--dump] [--qemu] [--highmem] [--board sweet|beryllium] [--display-scale 3|2] [--points WxH] [--lowpool BASE:SIZE]
+address comes from the sweet live FDT. Usage:  mkadt.py OUT.adt [--dump] [--qemu] [--highmem] [--board sweet|beryllium|enchilada] [--display-scale 3|2] [--points WxH] [--lowpool BASE:SIZE]
 """
 import hashlib, os, struct, sys
 
@@ -70,6 +70,23 @@ BOARDS = {
         # /arm-io/bluetooth for bluetoothd/BlueTool (docs/BT_IOS_TRANSPORT.md 3.2). Bergamota has no
         # Bluetooth driver: the node is beryllium only.
         bluetooth=True),
+    'enchilada': dict(
+        # OnePlus 6 (SDM845). Mainline sdm845-oneplus-common.dtsi: cont_splash_mem splash@9d400000
+        # size 0x2400000; sdm845-oneplus-enchilada.dts: simple-framebuffer 1080x2280.
+        fb=(0x9d400000, 0x2400000), fb_wh=(1080, 2280),
+        # 'xiaomi,beryllium' must stay: the kernel only knows sweet (SM7150 addresses) and beryllium
+        # (SDM845); everything not beryllium is treated as sweet. Board peripherals (touch, keys) differ
+        # from the Poco F1: turn them off with boot-args until enchilada drivers exist.
+        compat=['oneplus,enchilada', 'xiaomi,beryllium', 'xiaomi,sweet', 'qcom,sdm845'],
+        cpu_compat='qcom,kryo385', big_from=4, freqs=(1766400000, 2803200000),
+        # No low-bank window: beryllium's 0x9f800000+0xf800000 runs over the OnePlus
+        # ramoops@ac300000. --highmem is required (checked in build()).
+        mem=None,
+        chosen_extra=[
+            ('mac-address-wifi0', bytes([0x02, 0x00, 0x5e, 0x77, 0xe0, 0x01])),
+            ('mac-address-bluetooth0', BT_MAC),
+        ],
+        bluetooth=False),
 }
 
 BOOT_MANIFEST_HASH = hashlib.sha384(b'sweet boot manifest').digest()
@@ -160,6 +177,8 @@ def build(seed=None, qemu=False, highmem=False, board='sweet', display_scale=3, 
     phys_base, mem_size = (HIGH_PHYS_BASE, HIGH_MEM_SIZE) if highmem else (PHYS_BASE, MEM_SIZE)
     if board != 'sweet' and not qemu:
         if not highmem:
+            if b['mem'] is None:
+                raise SystemExit(f'--board {board}: no safe low-bank RAM window, use --highmem')
             phys_base, mem_size = b['mem']
     fb, fb_size = b['fb']
     fb_w, fb_h = b['fb_wh']

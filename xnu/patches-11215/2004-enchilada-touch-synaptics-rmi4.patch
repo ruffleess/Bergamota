@@ -1,0 +1,630 @@
+diff --git a/bsd/dev/bergamota_rpmh.c b/bsd/dev/bergamota_rpmh.c
+--- a/bsd/dev/bergamota_rpmh.c
++++ b/bsd/dev/bergamota_rpmh.c
+@@ -387,6 +387,8 @@
+ static const struct { const char *res; unsigned lo, hi; } rh_wcn_rails[] = {
+ 	{ "ldoa5", 800, 800 }, { "ldoa7", 1800, 1800 }, { "ldoa17", 1304, 1304 },
+ 	{ "ldoa23", 3300, 3312 }, { "ldoa25", 3300, 3312 },
++	/* OnePlus 6 (enchilada): touch vdd, synaptics-rmi4-i2c@20 vdd-supply = vreg_l28a 2.856..3.008 V */
++	{ "ldoa28", 2856, 3008 },
+ };
+ 
+ /*
+diff --git a/bsd/dev/bergamota_touch.c b/bsd/dev/bergamota_touch.c
+--- a/bsd/dev/bergamota_touch.c
++++ b/bsd/dev/bergamota_touch.c
+@@ -15,6 +15,13 @@
+  * edge, 1080x2246). Probed first, without a reset: the TDDI shares its reset
+  * pin with the display. Standard Focaltech frame: reg 0 mode, reg 2 point
+  * count, 6-byte records from reg 3.
++ *
++ * OnePlus 6 (enchilada): Synaptics S3706 (RMI4) at 0x20 on I2C12 = QUP wrap1
++ * SE4 @0xa90000, SDA/SCL TLMM 49/50 (function qup12), attention IRQ TLMM 125
++ * (EAST tile, active low), TLMM 99 pulled up (NORTH). vdd = L28A through
++ * RPMh, vio = fixed 1.8 V regulator enabled by TLMM 88 (EAST). Protocol as
++ * Linux rmi_driver.c/rmi_f01.c/rmi_f12.c: PDT scan, F01 reset/config, F12
++ * register descriptors, Data1 objects of 8 bytes (type, x, y, z, wx, wy).
+  */
+ #if defined(ARM64_BOARD_CONFIG_BERGAMOTA)
+ #include <sys/param.h>
+@@ -31,6 +38,7 @@
+ /* Mach MIG declaration is not included by BSD's exported thread.h. */
+ extern kern_return_t thread_terminate(thread_t);
+ extern int bergamota_rpmh_vreg_enable(const char *res, unsigned mv);
++extern int bergamota_rpmh_vreg_set(const char *res, unsigned mv, bool enable);
+ extern void bergamota_hid_touch(int finger, int down, int x, int y);
+ extern void bergamota_input_boost(void);    /* bsd/dev/bergamota_cpufreq.c: GPU + CPU input boost (patch 0217) */
+ void bergamota_touch_init(void);
+@@ -47,6 +55,17 @@
+ #define TOUCH_FTS        2
+ #define TOUCH_NVT        3
+ #define TOUCH_FT8719     4
++#define TOUCH_RMI4       5
++/* Synaptics RMI4 (OnePlus 6 S3706) */
++#define RMI_ADDR         0x20u
++#define RMI_PAGE_REG     0xffu
++#define RMI_PDT_START    0xe9u
++#define RMI_PDT_END      0x0au
++#define RMI_PDT_SIZE     6u
++#define RMI_PAGES        4u
++#define RMI_OBJ_BYTES    8u
++#define RMI_DESC_MAX     160u
++#define TOUCH_EAST_PA    0x03500000u /* DT TLMM + EAST (0x100000), SDM845 */
+ /* FT8719 (Focaltech TDDI, EBBG Poco F1) */
+ #define FT_ADDR          0x38u
+ #define FT_ID_REG        0xa3u  /* chip id high: 0x87 */
+@@ -72,14 +91,20 @@
+ 	unsigned sda, scl, mux, irq, rst;
+ 	unsigned w, h;
+ 	bool rpmh_l11c;   /* sweet: L11C vote + GPIO90 digital enable */
++	unsigned east[2]; /* TLMM pins in the EAST tile (0 = none), SDM845 */
+ };
+ static const struct touch_board touch_bergamota = {
+ 	"SE7", 0x00a84000u, 0x18148u, (0x0fu << 18) | (1u << 23), 0x18144u,
+-	6, 7, 1, 9, 8, 1080, 2400, true,
++	6, 7, 1, 9, 8, 1080, 2400, true, {0, 0},
+ };
+ static const struct touch_board touch_beryllium = {
+ 	"SE14", 0x00a98000u, 0x18738u, (0x0fu << 18) | (1u << 28), 0x18734u,
+-	33, 34, 2, 31, 32, 1080, 2246, false,
++	33, 34, 2, 31, 32, 1080, 2246, false, {0, 0},
++};
++/* OnePlus 6: gcc-sdm845 qupv3_wrap1_s4 (RCG 0x184d8, branch 0x184d4, vote bit 26); pinctrl-sdm845 gpio49/50 = qup12 (mux 1) */
++static const struct touch_board touch_enchilada = {
++	"SE4", 0x00a90000u, 0x184d8u, (0x0fu << 18) | (1u << 26), 0x184d4u,
++	49, 50, 1, 125, 99, 1080, 2280, false, {88, 125},
+ };
+ static const struct touch_board *tb = &touch_bergamota;
+ /* GT9896 is Yellowstone in Xiaomi bergamota-r-oss, not the Berlin protocol. */
+@@ -122,7 +147,7 @@
+ #define SE_PACK1        0x000ffefeu
+ 
+ static struct {
+-	vm_offset_t se, gcc, gpio;
++	vm_offset_t se, gcc, gpio, gpio_e;
+ 	bool started, dead, probing, bitbang;
+ 	int kind, irq_hint;
+ 	uint32_t irq_status, irq_last, active;
+@@ -168,19 +193,30 @@
+ 	return false;
+ }
+ 
++/* TLMM tile of a pin: NORTH unless the board lists it as EAST (SDM845 OnePlus 6) */
++static vm_offset_t
++touch_pin_base(unsigned pin)
++{
++	if (st.gpio_e && pin && (pin == tb->east[0] || pin == tb->east[1])) {
++		return st.gpio_e;
++	}
++	return st.gpio;
++}
++
+ static void
+ touch_gpio(unsigned pin, unsigned mux, unsigned pull, unsigned drive, bool out, bool high)
+ {
++	vm_offset_t base = touch_pin_base(pin);
+ 	uint32_t off = TOUCH_GPIO_CFG(pin);
+-	uint32_t cfg = touch_rd(st.gpio, off);
++	uint32_t cfg = touch_rd(base, off);
+ 	if (out) {
+ 		/* Set the desired latch before enabling output (reset is active low). */
+-		touch_wr(st.gpio, TOUCH_GPIO_IO(pin),
+-		    (touch_rd(st.gpio, TOUCH_GPIO_IO(pin)) & ~2u) | (high ? 2u : 0u));
++		touch_wr(base, TOUCH_GPIO_IO(pin),
++		    (touch_rd(base, TOUCH_GPIO_IO(pin)) & ~2u) | (high ? 2u : 0u));
+ 	}
+ 	cfg &= ~0x3ffu;
+ 	cfg |= (mux << 2) | pull | (drive << 6) | (out ? 0x200u : 0u);
+-	touch_wr(st.gpio, off, cfg);
++	touch_wr(base, off, cfg);
+ }
+ 
+ static bool
+@@ -984,6 +1020,429 @@
+ 	return true;
+ }
+ 
++
++/* ---------------------------------------------------------------- Synaptics RMI4 (OnePlus 6) */
++
++struct rmi_fn {
++	uint8_t num, query, cmd, ctrl, data, irq_pos, irq_count, page;
++};
++struct rmi_desc {
++	unsigned count;
++	uint8_t reg[64];        /* register numbers in presence order */
++	uint32_t size[64];      /* their sizes (data registers are packed by size) */
++	uint8_t sub0[64];       /* subpacket 0 present */
++	uint8_t nsub[64];       /* number of subpackets */
++};
++static struct {
++	struct rmi_fn f01, f12;
++	unsigned irq_count, irq_bytes, page;
++	unsigned data1_off, objects, max_x, max_y;
++	bool have_f01, have_f12, fallback;
++} rmi;
++/* Linux rmi_s3706_fallback_pdt: (function, byte 4) per PDT entry, for third-party ICs with an empty PDT */
++static const uint8_t rmi_fallback_pdt[] = {0x34, 0x41, 0x01, 0x01, 0x12, 0x01};
++
++static int
++rmi_write_raw(const uint8_t *buf, unsigned n)
++{
++	if (st.bitbang) {
++		return bb_xfer(RMI_ADDR, buf, n, NULL, 0);
++	}
++	return touch_msg(RMI_ADDR, buf, n, NULL, 0, false);
++}
++
++static int
++rmi_page(unsigned page)
++{
++	if (page == rmi.page) {
++		return 0;
++	}
++	const uint8_t b[2] = {RMI_PAGE_REG, (uint8_t)page};
++	int err = rmi_write_raw(b, 2);
++	if (!err) {
++		rmi.page = page;
++	} else {
++		rmi.page = ~0u;
++	}
++	return err;
++}
++
++static int
++rmi_read(uint16_t addr, uint8_t *buf, unsigned len)
++{
++	int err = rmi_page(addr >> 8);
++	if (err) {
++		return err;
++	}
++	if (!st.bitbang && len > 90) {
++		return EMSGSIZE;
++	}
++	return touch_read(RMI_ADDR, addr & 0xffu, false, buf, len);
++}
++
++static int
++rmi_write(uint16_t addr, const uint8_t *val, unsigned len)
++{
++	int err = rmi_page(addr >> 8);
++	if (err) {
++		return err;
++	}
++	uint8_t b[3];
++	if (len < 1 || len > 2) {
++		return EINVAL;
++	}
++	b[0] = (uint8_t)addr;
++	memcpy(b + 1, val, len);
++	return rmi_write_raw(b, 1 + len);
++}
++
++/* PDT scan (rmi_scan_pdt): pages 0..3, entries from 0xe9 down; interrupt bits in scan order */
++static int
++rmi_scan(bool log)
++{
++	unsigned irq = 0, n = 0;
++	rmi.have_f01 = rmi.have_f12 = false;
++	rmi.fallback = false;
++	for (unsigned page = 0; page < RMI_PAGES; ++page) {
++		bool any = false;
++		for (unsigned a = RMI_PDT_START; a >= RMI_PDT_END; a -= RMI_PDT_SIZE) {
++			uint8_t e[RMI_PDT_SIZE];
++			int err = rmi_read((uint16_t)((page << 8) | a), e, RMI_PDT_SIZE);
++			if (err) {
++				printf("BERGAMOTA TOUCH: rmi PDT read page %u %#x err=%d\n", page, a, err);
++				return err;
++			}
++			if (page == 0 && a == RMI_PDT_START && (e[5] == 0 || e[5] == 0xff)) {
++				rmi.fallback = true;
++				printf("BERGAMOTA TOUCH: rmi first PDT entry empty (%02x %02x %02x %02x %02x %02x): "
++				    "third-party IC, using the S3706 fallback descriptors\n", e[0], e[1], e[2], e[3], e[4], e[5]);
++			}
++			if (rmi.fallback && page == 0 && n * 2 + 1 < sizeof(rmi_fallback_pdt)) {
++				e[5] = rmi_fallback_pdt[n * 2];
++				e[4] = rmi_fallback_pdt[n * 2 + 1];
++			}
++			if (e[5] == 0 || e[5] == 0xff) {
++				break;
++			}
++			any = true;
++			n++;
++			struct rmi_fn f = {e[5], e[0], e[1], e[2], e[3], (uint8_t)irq, (uint8_t)(e[4] & 7u), (uint8_t)page};
++			if (log) {
++				printf("BERGAMOTA TOUCH: rmi PDT page %u @%#x: F%02x query %#x cmd %#x ctrl %#x data %#x irqs %u@%u ver %u\n",
++				    page, a, f.num, f.query, f.cmd, f.ctrl, f.data, f.irq_count, f.irq_pos, (e[4] >> 5) & 3u);
++			}
++			if (f.num == 0x01 && !rmi.have_f01) {
++				rmi.f01 = f;
++				rmi.have_f01 = true;
++			} else if (f.num == 0x12 && !rmi.have_f12) {
++				rmi.f12 = f;
++				rmi.have_f12 = true;
++			}
++			irq += f.irq_count;
++		}
++		if (!any) {
++			break;
++		}
++	}
++	rmi.irq_count = irq;
++	rmi.irq_bytes = (irq + 7u) / 8u;
++	return rmi.have_f01 ? 0 : ENODEV;
++}
++
++static uint16_t
++rmi_addr(const struct rmi_fn *f, uint8_t base)
++{
++	return (uint16_t)((f->page << 8) | base);
++}
++
++/* rmi_read_register_desc + rmi_parse_register_desc_item */
++static int
++rmi_read_desc(uint16_t addr, struct rmi_desc *d)
++{
++	uint8_t psize = 0, pres[35], sbuf[RMI_DESC_MAX];
++	unsigned poff, ssize;
++	int err = rmi_read(addr, &psize, 1);
++	if (err) {
++		return err;
++	}
++	if (psize < 1 || psize > sizeof(pres)) {
++		return EIO;
++	}
++	memset(pres, 0, sizeof(pres));
++	err = rmi_read(addr + 1, pres, psize);
++	if (err) {
++		return err;
++	}
++	if (pres[0] == 0) {
++		if (psize < 3) {
++			return EIO;
++		}
++		poff = 3;
++		ssize = pres[1] | ((unsigned)pres[2] << 8);
++	} else {
++		poff = 1;
++		ssize = pres[0];
++	}
++	if (ssize > sizeof(sbuf)) {
++		printf("BERGAMOTA TOUCH: rmi descriptor @%#x structure %u bytes > %u\n", addr, ssize, (unsigned)sizeof(sbuf));
++		return EMSGSIZE;
++	}
++	memset(sbuf, 0, sizeof(sbuf));
++	err = rmi_read(addr + 2, sbuf, ssize);
++	if (err) {
++		return err;
++	}
++	unsigned off = 0;
++	d->count = 0;
++	for (unsigned i = poff; i < psize; ++i) {
++		for (unsigned b = 0; b < 8; ++b) {
++			if (!(pres[i] & (1u << b))) {
++				continue;
++			}
++			unsigned reg = (i - poff) * 8u + b;
++			if (off >= ssize || d->count >= 64) {
++				return 0;
++			}
++			uint32_t size = sbuf[off++];
++			if (size == 0) {
++				if (ssize - off < 2) {
++					return EIO;
++				}
++				size = sbuf[off] | ((uint32_t)sbuf[off + 1] << 8);
++				off += 2;
++			}
++			if (size == 0) {
++				if (ssize - off < 4) {
++					return EIO;
++				}
++				size = sbuf[off] | ((uint32_t)sbuf[off + 1] << 8) | ((uint32_t)sbuf[off + 2] << 16) |
++				    ((uint32_t)sbuf[off + 3] << 24);
++				off += 4;
++			}
++			unsigned nsub = 0, map = 0;
++			bool sub0 = false;
++			do {
++				if (off >= ssize) {
++					return EIO;
++				}
++				for (unsigned k = 0; k < 7; ++k, ++map) {
++					if (sbuf[off] & (1u << k)) {
++						nsub++;
++						if (map == 0) {
++							sub0 = true;
++						}
++					}
++				}
++			} while (sbuf[off++] & 0x80u);
++			if (size == 0) {
++				continue;
++			}
++			d->reg[d->count] = (uint8_t)reg;
++			d->size[d->count] = size;
++			d->sub0[d->count] = sub0;
++			d->nsub[d->count] = (uint8_t)nsub;
++			d->count++;
++		}
++	}
++	return 0;
++}
++
++static int
++rmi_f01_config(void)
++{
++	uint8_t c0 = 0, en[2] = {0, 0};
++	int err = rmi_read(rmi_addr(&rmi.f01, rmi.f01.ctrl), &c0, 1);
++	if (err) {
++		return err;
++	}
++	/* sleep mode normal, nosleep (DT syna,nosleep-mode = 1), configured */
++	uint8_t n0 = (uint8_t)((c0 & ~3u) | (1u << 2) | (1u << 7));
++	err = rmi_write(rmi_addr(&rmi.f01, rmi.f01.ctrl), &n0, 1);
++	if (err) {
++		return err;
++	}
++	/* interrupt enable (F01 ctrl1..): F01 and F12 sources */
++	unsigned bits = 0;
++	for (unsigned i = 0; i < rmi.f01.irq_count; ++i) {
++		bits |= 1u << (rmi.f01.irq_pos + i);
++	}
++	for (unsigned i = 0; rmi.have_f12 && i < rmi.f12.irq_count; ++i) {
++		bits |= 1u << (rmi.f12.irq_pos + i);
++	}
++	en[0] = (uint8_t)bits;
++	en[1] = (uint8_t)(bits >> 8);
++	unsigned nb = rmi.irq_bytes > 2 ? 2 : rmi.irq_bytes;
++	if (nb) {
++		err = rmi_write(rmi_addr(&rmi.f01, (uint8_t)(rmi.f01.ctrl + 1)), en, nb);
++	}
++	uint8_t st0 = 0, is[4] = {0};
++	(void)rmi_read(rmi_addr(&rmi.f01, rmi.f01.data), &st0, 1);
++	if (rmi.irq_bytes) {
++		(void)rmi_read(rmi_addr(&rmi.f01, (uint8_t)(rmi.f01.data + 1)), is, rmi.irq_bytes > 4 ? 4 : rmi.irq_bytes);
++	}
++	printf("BERGAMOTA TOUCH: rmi F01 ctrl0 %#x -> %#x, irq enable %#x (%u bytes) err=%d, status %#x, irq status %02x %02x\n",
++	    c0, n0, bits, nb, err, st0, is[0], is[1]);
++	return err;
++}
++
++static int
++rmi_f12_setup(void)
++{
++	static struct rmi_desc qd, cd, dd;
++	uint8_t q0 = 0;
++	uint16_t qa = rmi_addr(&rmi.f12, rmi.f12.query);
++	int err = rmi_read(qa, &q0, 1);
++	if (err || !(q0 & 1u)) {
++		printf("BERGAMOTA TOUCH: rmi F12 query0 %#x err=%d: no register descriptors\n", q0, err);
++		return err ? err : ENODEV;
++	}
++	if ((err = rmi_read_desc(qa + 1, &qd)) || (err = rmi_read_desc(qa + 4, &cd)) || (err = rmi_read_desc(qa + 7, &dd))) {
++		printf("BERGAMOTA TOUCH: rmi F12 register descriptors err=%d\n", err);
++		return err;
++	}
++	unsigned off = 0;
++	rmi.objects = 0;
++	for (unsigned i = 0; i < dd.count; ++i) {
++		if (dd.reg[i] == 1) {
++			rmi.data1_off = off;
++			rmi.objects = dd.nsub[i];
++			if (rmi.objects * RMI_OBJ_BYTES > dd.size[i]) {
++				rmi.objects = dd.size[i] / RMI_OBJ_BYTES;
++			}
++		}
++		off += dd.size[i];
++	}
++	if (rmi.objects > TOUCH_MAX) {
++		rmi.objects = TOUCH_MAX;
++	}
++	rmi.max_x = rmi.max_y = 0;
++	for (unsigned i = 0; i < cd.count; ++i) {
++		if (cd.reg[i] == 8 && cd.sub0[i]) {
++			uint8_t c8[4] = {0};
++			if (!rmi_read(rmi_addr(&rmi.f12, (uint8_t)(rmi.f12.ctrl + i)), c8, 4)) {
++				rmi.max_x = c8[0] | ((unsigned)c8[1] << 8);
++				rmi.max_y = c8[2] | ((unsigned)c8[3] << 8);
++			}
++		}
++	}
++	printf("BERGAMOTA TOUCH: rmi F12 query0 %#x, %u query / %u control / %u data registers, Data1 at +%u: %u objects, "
++	    "max %ux%u, packet %u bytes\n", q0, qd.count, cd.count, dd.count, rmi.data1_off, rmi.objects,
++	    rmi.max_x, rmi.max_y, off);
++	return rmi.objects ? 0 : ENODEV;
++}
++
++static int
++touch_rmi4(void)
++{
++	uint8_t is[4] = {0}, obj[TOUCH_MAX * RMI_OBJ_BYTES];
++	int x[TOUCH_MAX] = {0}, y[TOUCH_MAX] = {0};
++	uint32_t mask = 0;
++	unsigned nb = rmi.irq_bytes > 4 ? 4 : rmi.irq_bytes;
++	/* reading the interrupt status releases the attention line */
++	int err = nb ? rmi_read(rmi_addr(&rmi.f01, (uint8_t)(rmi.f01.data + 1)), is, nb) : 0;
++	if (err) {
++		return err;
++	}
++	uint32_t irqs = is[0] | ((uint32_t)is[1] << 8) | ((uint32_t)is[2] << 16) | ((uint32_t)is[3] << 24);
++	if (irqs & (1u << rmi.f01.irq_pos)) {
++		/* F01 device status: an unconfigured IC (reset by itself) needs the configuration again */
++		uint8_t st0 = 0;
++		if (!rmi_read(rmi_addr(&rmi.f01, rmi.f01.data), &st0, 1) && (st0 & 0x80u)) {
++			printf("BERGAMOTA TOUCH: rmi IC unconfigured (status %#x); configuring again\n", st0);
++			(void)rmi_f01_config();
++		}
++	}
++	bool f12_irq = (irqs >> rmi.f12.irq_pos) & ((1u << rmi.f12.irq_count) - 1u);
++	if (!f12_irq && !st.active) {
++		return 0;
++	}
++	err = rmi_read((uint16_t)(rmi_addr(&rmi.f12, rmi.f12.data) + rmi.data1_off), obj, rmi.objects * RMI_OBJ_BYTES);
++	if (err) {
++		return err;
++	}
++	for (unsigned i = 0; i < rmi.objects; ++i) {
++		const uint8_t *o = obj + i * RMI_OBJ_BYTES;
++		/* finger, stylus, unclassified, gloved finger */
++		if (o[0] != 1 && o[0] != 2 && o[0] != 4 && o[0] != 6) {
++			continue;
++		}
++		unsigned rx = o[1] | ((unsigned)o[2] << 8), ry = o[3] | ((unsigned)o[4] << 8);
++		if (rmi.max_x > 0 && rmi.max_x + 1u != tb->w) {
++			rx = rx * (tb->w - 1u) / rmi.max_x;
++		}
++		if (rmi.max_y > 0 && rmi.max_y + 1u != tb->h) {
++			ry = ry * (tb->h - 1u) / rmi.max_y;
++		}
++		x[i] = (int)(rx < tb->w ? rx : tb->w - 1u);
++		y[i] = (int)(ry < tb->h ? ry : tb->h - 1u);
++		mask |= 1u << i;
++	}
++	if (touch_trace) {
++		printf("BERGAMOTA TOUCH: rmi irq %#x mask %#x x0 %d y0 %d\n", irqs, mask, x[0], y[0]);
++	}
++	touch_report(mask, x, y);
++	return 0;
++}
++
++/* OnePlus 6: power the S3706 (L28A + 1.8 V enable), bus, PDT, F01 reset and configuration, F12 layout */
++static bool
++touch_enchilada_start(void)
++{
++	printf("BERGAMOTA TOUCH: TLMM vio88=%#x/%#x rst99=%#x/%#x irq125=%#x/%#x sda49=%#x scl50=%#x\n",
++	    touch_rd(touch_pin_base(88), TOUCH_GPIO_CFG(88)), touch_rd(touch_pin_base(88), TOUCH_GPIO_IO(88)),
++	    touch_rd(st.gpio, TOUCH_GPIO_CFG(99)), touch_rd(st.gpio, TOUCH_GPIO_IO(99)),
++	    touch_rd(touch_pin_base(125), TOUCH_GPIO_CFG(125)), touch_rd(touch_pin_base(125), TOUCH_GPIO_IO(125)),
++	    touch_rd(st.gpio, TOUCH_GPIO_CFG(49)), touch_rd(st.gpio, TOUCH_GPIO_CFG(50)));
++	/* DT ts-int-state: gpio99 + gpio125 function gpio, 16 mA, pull-up (inputs) */
++	touch_gpio(tb->irq, 0, 3, 7, false, false);
++	touch_gpio(tb->rst, 0, 3, 7, false, false);
++	int perr = bergamota_rpmh_vreg_set("ldoa28", 2856, true);
++	printf("BERGAMOTA TOUCH: L28A (vdd) 2856 mV vote err=%d\n", perr);
++	touch_gpio(88, 0, 0, 0, true, true);               /* ts_1p8_supply enable */
++	if (st.bitbang) {
++		touch_gpio(tb->sda, 0, 0, 0, false, false);
++		touch_gpio(tb->scl, 0, 0, 0, false, false);
++	} else {
++		touch_gpio(tb->sda, tb->mux, 0, 0, false, false); /* qup12, 2 mA, no pull */
++		touch_gpio(tb->scl, tb->mux, 0, 0, false, false);
++	}
++	touch_wait(200);                                    /* DT syna,startup-delay-ms */
++	rmi.page = ~0u;
++	st.probing = true;
++	int err = rmi_scan(true);
++	if (err) {
++		touch_wait(300);
++		err = rmi_scan(true);
++	}
++	st.probing = false;
++	if (err || st.dead) {
++		printf("BERGAMOTA TOUCH: no RMI4 F01 at %#x (err=%d dead=%d); stopping\n", RMI_ADDR, err, st.dead);
++		return false;
++	}
++	/* F01 device reset (rmi_initial_reset), then the DT reset delay and a fresh scan */
++	const uint8_t reset = 1;
++	err = rmi_write(rmi_addr(&rmi.f01, rmi.f01.cmd), &reset, 1);
++	printf("BERGAMOTA TOUCH: rmi F01 reset err=%d\n", err);
++	touch_wait(200);                                    /* DT syna,reset-delay-ms */
++	rmi.page = ~0u;
++	err = rmi_scan(false);
++	if (!err && rmi.have_f12) {
++		uint8_t pid[11] = {0};
++		(void)rmi_read((uint16_t)(rmi_addr(&rmi.f01, rmi.f01.query) + 11), pid, 10);
++		printf("BERGAMOTA TOUCH: rmi product id \"%s\", %u interrupt sources\n", (const char *)pid, rmi.irq_count);
++		err = rmi_f01_config();
++	}
++	if (!err) {
++		err = rmi.have_f12 ? rmi_f12_setup() : ENODEV;
++	}
++	if (err || st.dead) {
++		printf("BERGAMOTA TOUCH: RMI4 setup failed (err=%d f12=%d dead=%d); stopping\n", err, rmi.have_f12, st.dead);
++		return false;
++	}
++	st.kind = TOUCH_RMI4;
++	return true;
++}
++
+ static bool
+ touch_se_init(void)
+ {
+@@ -1057,7 +1516,15 @@
+ 	touch_wait(delay_s * 1000u);
+ 	printf("BERGAMOTA TOUCH: mapping GCC/TLMM/%s\n", tb->name);
+ 	st.gcc = ml_io_map(TOUCH_GCC_PA, 0x60000);
+-	st.gpio = ml_io_map(TOUCH_NORTH_PA, 0x5b000);
++	/* OnePlus 6 also uses TLMM 99 (NORTH) and 88/125 (EAST) */
++	st.gpio = ml_io_map(TOUCH_NORTH_PA, tb == &touch_enchilada ? 0x80000 : 0x5b000);
++	if (tb == &touch_enchilada) {
++		st.gpio_e = ml_io_map(TOUCH_EAST_PA, 0x80000);
++		if (!st.gpio_e) {
++			printf("BERGAMOTA TOUCH: TLMM EAST mapping failed\n");
++			goto out;
++		}
++	}
+ 	st.se = ml_io_map(TOUCH_SE_PA, 0x4000);
+ 	if (!st.gcc || !st.gpio || !st.se) {
+ 		printf("BERGAMOTA TOUCH: MMIO mapping failed\n");
+@@ -1071,7 +1538,7 @@
+ 		if (!st.bitbang && (!touch_clocks() || !touch_se_init())) {
+ 			goto out;
+ 		}
+-		if (!touch_beryllium_start()) {
++		if (!(tb == &touch_enchilada ? touch_enchilada_start() : touch_beryllium_start())) {
+ 			goto out;
+ 		}
+ 		goto selected;
+@@ -1121,15 +1588,16 @@
+ selected:
+ 	printf("BERGAMOTA TOUCH: selected %s, %ux%u, poll=%ums i2c-half=%uus irq-hint=%d\n",
+ 	    st.kind == TOUCH_NVT ? "NT36672A" : st.kind == TOUCH_FT8719 ? "Focaltech FT8719" :
++	    st.kind == TOUCH_RMI4 ? "Synaptics RMI4" :
+ 	    st.kind == TOUCH_GOODIX ? "GT9896 Yellowstone" : "Focaltech 54:52",
+ 	    tb->w, tb->h, touch_poll_ms, bb_half_us, st.irq_hint);
+ 	unsigned errors = 0, ticks = 0;
+ 	while (!st.dead) {
+ 		/* Optional IRQ hint still reads every 100ms, and always while down. */
+ 		/* sweet's IRQ lines idle high (low = report pending); NT36672A pulses high. */
+-		bool irq_level = touch_rd(st.gpio, TOUCH_GPIO_IO(tb->irq)) & 1u;
++		bool irq_level = touch_rd(touch_pin_base(tb->irq), TOUCH_GPIO_IO(tb->irq)) & 1u;
+ 		bool pending = st.kind == TOUCH_NVT ? irq_level : !irq_level;
+-		if (st.bitbang) {
++		if (st.bitbang && st.kind != TOUCH_RMI4) {
+ 			/* NT36672A pulses its IRQ: use the TLMM edge latch */
+ 			pending = touch_rd(st.gpio, TOUCH_GPIO_CFG(tb->irq) + 0xcu) & 1u;
+ 			if (pending) {
+@@ -1141,10 +1609,10 @@
+ 		 * Its report buffer keeps the last frame, so an unprompted read
+ 		 * replays old contacts as new touches (ghost taps).
+ 		 */
+-		bool periodic = st.kind == TOUCH_FT8719 ? (++ticks % 50u) == 0 :
++		bool periodic = (st.kind == TOUCH_FT8719 || st.kind == TOUCH_RMI4) ? (++ticks % 50u) == 0 :
+ 		    (st.kind != TOUCH_NVT && (++ticks % 10u) == 0);
+ 		/* slow bit-banged readers: IRQ edge or finger down only */
+-		bool paced = st.kind == TOUCH_NVT || st.kind == TOUCH_FT8719;
++		bool paced = st.kind == TOUCH_NVT || st.kind == TOUCH_FT8719 || st.kind == TOUCH_RMI4;
+ 		/*
+ 		 * While a finger is down read on every IRQ edge (a new frame) and at
+ 		 * least every ~8 ms, so a missed edge cannot leave a stuck contact;
+@@ -1159,7 +1627,8 @@
+ 			touch_trace_why = pending ? 'e' : 'a';
+ 			int err = st.kind == TOUCH_GOODIX ? touch_goodix() :
+ 			    st.kind == TOUCH_NVT ? touch_novatek() :
+-			    st.kind == TOUCH_FT8719 ? touch_ft8719() : touch_focaltech();
++			    st.kind == TOUCH_FT8719 ? touch_ft8719() :
++			    st.kind == TOUCH_RMI4 ? touch_rmi4() : touch_focaltech();
+ 			if (err) {
+ 				/* At most one line a minute: bad frames are frequent and harmless */
+ 				static uint64_t last_log;
+@@ -1200,7 +1669,8 @@
+ 	}
+ 	st.started = true;
+ 	if (bergamota_board_beryllium()) {
+-		tb = &touch_beryllium;
++		/* the OnePlus 6 ADT also lists xiaomi,beryllium (SDM845 paths); its own compatible comes first */
++		tb = bergamota_board_is("oneplus,enchilada") ? &touch_enchilada : &touch_beryllium;
+ 		st.irq_hint = 1; /* bit-banged reads are slow: only on IRQ edges or while touched */
+ 	}
+ 	(void)PE_parse_boot_argn("bergamotatouch", &enabled, sizeof(enabled));

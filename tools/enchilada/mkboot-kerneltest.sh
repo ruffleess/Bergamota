@@ -16,12 +16,12 @@ cd "$(dirname "$0")/../.."
 KERNEL=${1:?kernel Mach-O}
 OUT=${2:-enxerto/out/enchilada-kerneltest.img}
 ADT=enxerto/out/enchilada-hi.adt
-CMDLINE=${CMDLINE:-"debug=0xc serial=3 cpus=1 keepsyms=1 -noprogress rd=ufsroot0 wdt=-1 wdt_test=no_user_checkin bergamotalog=0 bergamotapanicreboot=0 bergamotatouch=0 bergamotakeys=0 bergamotausb=0 bergamotacharger=1 bergamotabattery=0 bergamotagpu=0 bergamotawlan=0 bergamotabt=0 bergamotaslpi=0 bergamotamss=0 bergamotampss=0 bergamotasensors=0 bergamotacpufreq=0"}
+CMDLINE=${CMDLINE:-"debug=0xc serial=3 cpus=1 keepsyms=1 -noprogress rd=ufsroot0 wdt=-1 wdt_test=no_user_checkin bergamotalog=0 bergamotapanicreboot=0 bergamotatouch=0 bergamotakeys=0 bergamotausb=0 bergamotacharger=1 bergamotabattery=0 bergamotagpu=0 bergamotawlan=0 bergamotabt=0 bergamotaslpi=0 bergamotamss=0 bergamotampss=0 bergamotasensors=0 bergamotacpufreq=0 bergamotaearlyfb=1"}
 case " $CMDLINE " in *" ufsrw=1 "*|*" rootrw=1 "*) echo "refusing: writable storage in a test boot" >&2; exit 1 ;; esac
 mkdir -p enxerto/out
 python3 -I tools/mkadt.py "$ADT" --board enchilada --highmem
 python3 -I tools/mkpayload.py "$KERNEL" "$ADT" enxerto/out/payload-enchilada-kerneltest.bin --cmdline "$CMDLINE"
-BOARD=enchilada CHARGER=0 enxerto/build.sh "$PWD/enxerto/out/payload-enchilada-kerneltest.bin" >/dev/null
+BOARD=enchilada CHARGER=0 CHARGE=0 BOARDINFO=${BOARDINFO:-120000} BOOTLOG=1 BOOTPAUSE=${BOOTPAUSE:-10000} enxerto/build.sh "$PWD/enxerto/out/payload-enchilada-kerneltest.bin" >/dev/null
 cp enxerto/out/enxerto-boot.img "$OUT"
 ls -l "$OUT"
 echo "cmdline: $CMDLINE"

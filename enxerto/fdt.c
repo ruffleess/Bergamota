@@ -250,3 +250,67 @@ const char *fdt_cmdline_opt(uintptr_t fdt, const char *key)
 	}
 	return 0;
 }
+
+/*
+ * Walk every reg entry of the live FDT's /memory* nodes (2+2 cells, as on SDM845 ABL).
+ * Returns the end of the range that contains addr, or 0 if none does.
+ */
+static uint64_t mem_range_end(uintptr_t fdt, uint64_t addr)
+{
+	uintptr_t p = fdt + be32(fdt + 8);
+	uintptr_t strings = fdt + be32(fdt + 12);
+	int depth = 0, in_mem = 0;
+
+	for (;;) {
+		uint32_t tok = be32(p);
+		p += 4;
+		switch (tok) {
+		case FDT_BEGIN_NODE: {
+			const char *name = (const char *)p;
+			depth++;
+			if (depth == 2)
+				in_mem = starts(name, "memory");
+			p = align4(skip_str(p));
+			break;
+		}
+		case FDT_END_NODE:
+			depth--;
+			if (depth < 2)
+				in_mem = 0;
+			break;
+		case FDT_PROP: {
+			uint32_t len = be32(p), nameoff = be32(p + 4);
+			uintptr_t val = p + 8;
+			if (depth == 2 && in_mem && streq((const char *)(strings + nameoff), "reg"))
+				for (uint32_t o = 0; o + 16 <= len; o += 16) {
+					uint64_t a = (uint64_t)be32(val + o) << 32 | be32(val + o + 4);
+					uint64_t n = (uint64_t)be32(val + o + 8) << 32 | be32(val + o + 12);
+					if (n && addr >= a && addr < a + n)
+						return a + n;
+				}
+			p = align4(val + len);
+			break;
+		}
+		case FDT_NOP:
+			break;
+		default:
+			return 0;
+		}
+	}
+}
+
+int fdt_mem_covers(uintptr_t fdt, uint64_t base, uint64_t size)
+{
+	uint64_t cur = base, end = base + size;
+
+	if (!fdt || be32(fdt) != FDT_MAGIC || !size)
+		return -1;
+	/* adjacent reg entries count as one range */
+	for (int guard = 0; cur < end && guard < 64; guard++) {
+		uint64_t e = mem_range_end(fdt, cur);
+		if (!e)
+			return 0;
+		cur = e;
+	}
+	return cur >= end;
+}

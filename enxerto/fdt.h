@@ -12,3 +12,5 @@ void fdt_board_info(uintptr_t fdt);
 uintptr_t fdt_chosen_prop(uintptr_t fdt, const char *prop, uint32_t *len);
 /* Value of "key=" (key includes the '=') as a whole word of /chosen bootargs, or 0. */
 const char *fdt_cmdline_opt(uintptr_t fdt, const char *key);
+/* 1 if [base, base+size) lies inside the live FDT's /memory ranges, 0 if not, -1 if there is no FDT. */
+int fdt_mem_covers(uintptr_t fdt, uint64_t base, uint64_t size);

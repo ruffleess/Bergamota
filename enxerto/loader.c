@@ -161,6 +161,8 @@ int loader_has_payload(uintptr_t dtb)
 	return magic_ok((const char *)rd_start);
 }
 
+uintptr_t loader_live_fdt;
+
 const char *loader_boot(uintptr_t dtb)
 {
 	uint64_t rd_start, rd_end;
@@ -195,6 +197,14 @@ const char *loader_boot_payload(uintptr_t rd_start, uintptr_t rd_end, int verify
 
 	uint64_t pa_of_va_base = p->phys_base - p->virt_base;	/* pa = va + this */
 	con_hex2("PHYS", "base=", p->phys_base, "size=", p->mem_size);
+	/* Never jump into RAM the live FDT does not list (enchilada: the payload's highmem window is
+	 * beryllium's; a wrong window hangs xnu before its console with nothing on screen). */
+	{
+		int mc = fdt_mem_covers(loader_live_fdt, p->phys_base, p->mem_size);
+		if (mc == 0)
+			return "kernel RAM window not in live /memory";	/* enxerto.c then shows the board info */
+		con_str("PHYS", mc > 0 ? "inside live /memory" : "no live FDT, unchecked");
+	}
 	con_hex("VIRT", p->virt_base);
 	con_hex("ENTRY", p->entry_va);
 	bootui_progress(PM_PAYLOAD, "PAYLOAD OK");

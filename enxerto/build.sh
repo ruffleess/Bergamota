@@ -27,6 +27,8 @@ CFLAGS="-O2 -ffreestanding -nostdlib -fno-pic -mgeneral-regs-only -mstrict-align
 [ "${CHARGER:-1}" != 0 ] || CFLAGS="$CFLAGS -DENXERTO_CHARGER=0"
 # BOOTPAUSE=<ms>: wait that long before jumping to xnu (debug photos of the log).
 [ -z "${BOOTPAUSE:-}" ] || CFLAGS="$CFLAGS -DBOOT_PAUSE_MS=${BOOTPAUSE}"
+# BOARDINFO=<ms>: how long the live-FDT board info page stays up on the diagnostics path (default 15 s).
+[ -z "${BOARDINFO:-}" ] || CFLAGS="$CFLAGS -DBOARDINFO_MS=${BOARDINFO}"
 case $BOARD in
 sweet)		DTB=${DTB:-../dtb/boot_unpacked/dtb} ;;
 beryllium)	DTB=${DTB:-../dtb/beryllium/dtb}; CFLAGS="$CFLAGS -DBOARD_BERYLLIUM"; BOOTV1=1 ;;
@@ -43,6 +45,9 @@ case ${BERGAMOTA:-} in
 1) CMDLINE="$CMDLINE bergamota.fastboot=1" ;;
 0) CMDLINE="$CMDLINE bergamota.fastboot=0" ;;
 esac
+# CHARGE=0: never the off-mode charging screen, even when ABL adds androidboot.mode=charger (the OnePlus 6
+# ABL does that for `fastboot boot` after some resets). For RAM-boot test images.
+[ "${CHARGE:-}" != 0 ] || CMDLINE="$CMDLINE bergamota.charge=0"
 SRCS="start.S enxerto.c console.c artdraw.c bootui.c fbui.c mmu.c fdt.c loader.c ufs.c inflate.c usb_dwc3.c usb_power.c fastboot.c sparse.c storage.c blake2b.c bergamota.c pmic.c charge.c charge_mode.c charger.c"
 OBJS=""
 for f in $SRCS; do

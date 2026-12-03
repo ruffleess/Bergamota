@@ -376,6 +376,7 @@ static uint32_t to_us(uint64_t ticks)
 
 void enxerto_main(uint64_t dtb)
 {
+	loader_live_fdt = (uintptr_t)dtb;
 	struct mmu_info mi;
 
 	/*
@@ -437,8 +438,11 @@ void enxerto_main(uint64_t dtb)
 	stage = "fdt";
 	con_set_scale(2);
 	fdt_board_info(dtb);
-	con_str("NEXT", "UFS probe in 15 s");
-	delay_ms(15000);
+#ifndef BOARDINFO_MS
+#define BOARDINFO_MS 15000
+#endif
+	con_str("NEXT", "UFS probe after a pause (BOARDINFO_MS)");
+	delay_ms(BOARDINFO_MS);
 	con_clear(BG_BOOT);
 	con_set_scale(3);
 

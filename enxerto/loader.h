@@ -12,3 +12,5 @@ const char *loader_check(uintptr_t rd_start, uintptr_t rd_end);
  * Returns only on error; USB and the downloaded data must not be needed afterwards.
  */
 const char *loader_boot_payload(uintptr_t rd_start, uintptr_t rd_end, int verify);
+/* The live FDT ABL handed to Enxerto (set first thing in enxerto_main); the loader checks RAM against it. */
+extern uintptr_t loader_live_fdt;

@@ -1,0 +1,30 @@
+diff --git a/iokit/Kernel/arm/BergamotaAdreno.cpp b/iokit/Kernel/arm/BergamotaAdreno.cpp
+--- a/iokit/Kernel/arm/BergamotaAdreno.cpp
++++ b/iokit/Kernel/arm/BergamotaAdreno.cpp
+@@ -108,6 +108,17 @@
+ 
+ OSDefineMetaClassAndStructors(BergamotaAdreno630, IOService);
+ 
++/*
++ * The prebuilt bergamota-gl renderer of berga-tools v3 (libdrm.2.dylib) still looks the GPU up with
++ * IOServiceMatching("SweetAdreno630"), the class name from before the rename. Publishing this subclass
++ * makes a match on either name find the same service.
++ */
++class SweetAdreno630 : public BergamotaAdreno630 {
++	OSDeclareDefaultStructors(SweetAdreno630);
++};
++
++OSDefineMetaClassAndStructors(SweetAdreno630, BergamotaAdreno630);
++
+ class BergamotaAdrenoUserClient : public IOUserClient {
+ 	OSDeclareDefaultStructors(BergamotaAdrenoUserClient);
+ 
+@@ -210,7 +221,7 @@
+ 		(void)PE_parse_boot_argn("bergamotagpualias", &al, sizeof(al));
+ 		gSboAlias = al != 0;
+ 	}
+-	BergamotaAdreno630 *svc = OSTypeAlloc(BergamotaAdreno630);
++	BergamotaAdreno630 *svc = OSTypeAlloc(SweetAdreno630);
+ 	if (svc != NULL && svc->init()) {
+ 		svc->setName(BERGAMOTA_GPU_SERVICE_NAME);
+ 		svc->setProperty(kIOUserClientClassKey, agx ? "AGXDeviceUserClient" : "BergamotaAdrenoUserClient");

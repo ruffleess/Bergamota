@@ -1,0 +1,83 @@
+diff --git a/bsd/dev/bergamota_keys.c b/bsd/dev/bergamota_keys.c
+--- a/bsd/dev/bergamota_keys.c
++++ b/bsd/dev/bergamota_keys.c
+@@ -3,6 +3,9 @@
+  * See hw-report.md: volume-up is PM6150L SID 4, NOT PM6150 SID 0.
+  * Poco F1 (beryllium): power/RESIN on PM8998 PON (SID 0, same block),
+  * volume-up on PM8998 GPIO6 (SID 0, 0xc500; mainline gpio-keys).
++ * OnePlus 6 (enchilada): power on PM8998 PON, RESIN not wired; volume-up
++ * on PM8998 GPIO7 (0xc600), volume-down on GPIO6 (0xc500) (mainline
++ * sdm845-oneplus-common gpio-keys: pm8998_gpios 6 and 5, active low).
+  * PMIC access is READ ONLY: the sole MMIO write issues EXT_READL on an
+  * observer channel. No PMIC config, IRQ acknowledge or reset writes exist.
+  */
+@@ -32,6 +35,8 @@
+ static vm_offset_t keys_core, keys_obs, keys_cnfg;
+ static uint16_t keys_pon_apid = KEYS_NO_APID, keys_gpio_apid = KEYS_NO_APID;
+ static uint16_t keys_gpio_base = 0xc100u, keys_gpio_ppid = 0x4c1u;
++/* OnePlus 6: volume-down on a second PMIC GPIO instead of PON RESIN */
++static uint16_t keys_gpio2_base, keys_gpio2_ppid, keys_gpio2_apid = KEYS_NO_APID;
+ static uint32_t keys_version, keys_last_status;
+ static bool keys_started;
+ static int keys_sleep_chan;
+@@ -104,10 +109,12 @@
+ 	(void)arg;
+ 	(void)result;
+ 	for (;;) {
+-		uint8_t pon = 0, gpio = 0;
++		uint8_t pon = 0, gpio = 0, gpio2 = 0;
+ 		bool pok = keys_read(keys_pon_apid, KEYS_PON_RT, &pon);
+ 		bool gok = keys_read(keys_gpio_apid, KEYS_GPIO_RT, &gpio);
+-		int now[3] = {!!(pon & 1u), !(gpio & 1u), !!(pon & 2u)};
++		bool g2 = keys_gpio2_base != 0;
++		bool g2ok = g2 && keys_read(keys_gpio2_apid, (uint16_t)(keys_gpio2_base + 0x10u), &gpio2);
++		int now[3] = {!!(pon & 1u), !(gpio & 1u), g2 ? !(gpio2 & 1u) : !!(pon & 2u)};
+ 		if (!pok || !gok) {
+ 			if ((errors++ % 250u) == 0) {
+ 				printf("BERGAMOTA KEYS: read error pon-ok=%d gpio-ok=%d arb-status=%#x\n",
+@@ -117,7 +124,7 @@
+ 			errors = 0;
+ 		}
+ 		for (int k = 0; k < 3; ++k) {
+-			if ((k == 1 ? gok : pok) && now[k] != state[k]) {
++			if ((k == 1 ? gok : (k == 2 && g2) ? g2ok : pok) && now[k] != state[k]) {
+ 				state[k] = now[k];
+ 				printf("BERGAMOTA KEYS: key=%d down=%d pon=%#x gpio=%#x\n",
+ 				    k, state[k], pon, gpio);
+@@ -142,7 +149,12 @@
+ 		printf("BERGAMOTA KEYS: disabled (bergamotakeys=0)\n");
+ 		return;
+ 	}
+-	if (bergamota_board_beryllium()) {
++	if (bergamota_board_is("oneplus,enchilada")) {
++		keys_gpio_base = 0xc600u;       /* volume-up: PM8998 GPIO7 */
++		keys_gpio_ppid = 0x0c6u;
++		keys_gpio2_base = 0xc500u;      /* volume-down: PM8998 GPIO6 */
++		keys_gpio2_ppid = 0x0c5u;
++	} else if (bergamota_board_beryllium()) {
+ 		keys_gpio_base = 0xc500u;
+ 		keys_gpio_ppid = 0x0c5u;
+ 	}
+@@ -179,6 +191,22 @@
+ 		printf("BERGAMOTA KEYS: volume-up GPIO not confirmed enabled as input; volume-up withheld, PMIC unchanged\n");
+ 		keys_gpio_apid = KEYS_NO_APID;
+ 	}
++	if (keys_gpio2_base) {
++		uint8_t g2 = 0, m2 = 0, e2 = 0, s2 = 0;
++		keys_gpio2_apid = keys_find_apid(keys_gpio2_ppid, count);
++		bool g2ok = keys_read(keys_gpio2_apid, (uint16_t)(keys_gpio2_base + 0x10u), &g2);
++		bool m2ok = keys_read(keys_gpio2_apid, (uint16_t)(keys_gpio2_base + 0x40u), &m2);
++		bool e2ok = keys_read(keys_gpio2_apid, (uint16_t)(keys_gpio2_base + 0x46u), &e2);
++		bool s2ok = keys_read(keys_gpio2_apid, (uint16_t)(keys_gpio2_base + 0x05u), &s2);
++		unsigned dir2 = s2 >= 0x10u && s2 <= 0x13u ? m2 & 3u : (m2 >> 4) & 7u;
++		printf("BERGAMOTA KEYS: volume-down gpio-ppid=%#x apid=%u gpio=%#x/%d mode=%#x/%d en=%#x/%d subtype=%#x/%d\n",
++		    keys_gpio2_ppid, keys_gpio2_apid, g2, g2ok, m2, m2ok, e2, e2ok, s2, s2ok);
++		if (!g2ok || !m2ok || !e2ok || !s2ok || !(e2 & 0x80u) || (dir2 != 0 && dir2 != 2)) {
++			printf("BERGAMOTA KEYS: volume-down GPIO not confirmed enabled as input; volume-down withheld, PMIC unchanged\n");
++			keys_gpio2_apid = KEYS_NO_APID;
++			keys_gpio2_base = 0;
++		}
++	}
+ 	if (!pok && !gok) {
+ 		printf("BERGAMOTA KEYS: no readable keys; polling retained for recovery\n");
+ 	}

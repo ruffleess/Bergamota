@@ -1,0 +1,80 @@
+diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -512,6 +512,26 @@
+  *   x0 - Boot args
+  */
+ 	.align 2
++#if defined(BERGAMOTA)
++/*
++ * Stage band for bring-up of new SDM845 boards (OnePlus 6): a 64x16 band of one colour in the
++ * cont_splash framebuffer (0x9d400000, stride 4320) at row 2000, band n at x = n * 80. Visible on
++ * enchilada (1080x2280) and beryllium (1080x2246). Uses only x16/x17 (unused in this file's boot
++ * path); valid with the MMU off and, once the bootstrap TTBR0 is live, through the V=P fb block.
++ */
++.macro BERGAMOTA_STAGE_BAND n, color
++	MOV64	x16, (0x9d400000 + 2000 * 4320 + \n * 320)
++	MOV64	x17, ((\color << 32) | \color)
++	.rept 16
++	.rept 16
++	stp		x17, x17, [x16], #16
++	.endr
++	add		x16, x16, #(4320 - 256)
++	.endr
++	dsb		sy
++.endm
++#endif
++
+ 	.globl EXT(start_first_cpu)
+ LEXT(start_first_cpu)
+ 
+@@ -520,6 +540,9 @@
+ 	msr		DAIFSet, #(DAIFSC_ALL)				// Disable all interrupts
+ 
+ 	mov		x20, x0
++#if defined(BERGAMOTA)
++	BERGAMOTA_STAGE_BAND 0, 0xffff0000	/* 1 red: start_first_cpu entered */
++#endif
+ 	mov		x21, #0
+ 
+ #if defined(BERGAMOTA)
+@@ -704,6 +727,10 @@
+ 	str		x11, [x13, x12, lsl #TTE_SHIFT]
+ #endif
+ 
++#if defined(BERGAMOTA)
++	BERGAMOTA_STAGE_BAND 1, 0xff00ff00	/* 2 green: bootstrap page tables built */
++#endif
++
+ 	/* Ensure TTEs are visible */
+ 	dsb		ish
+ 
+@@ -835,10 +862,17 @@
+ 	PAC_INIT_KEY_STATE tmp=x0, tmp2=x1
+ #endif /* HAS_APPLE_PAC */
+ 
++#if defined(BERGAMOTA)
++	BERGAMOTA_STAGE_BAND 2, 0xff0000ff	/* 3 blue: TCR/TTBR/VBAR set, MMU about to go on */
++#endif
++
+ 	// Enable caches, MMU, ROP and JOP
+ 	MOV64   x0, SCTLR_EL1_DEFAULT
+ 	MSR_SCTLR_EL1_X0
+ 	isb		sy
++#if defined(BERGAMOTA)
++	BERGAMOTA_STAGE_BAND 3, 0xffffff00	/* 4 yellow: MMU and caches on */
++#endif
+ 
+ #if !VMAPPLE && !defined(BERGAMOTA)
+ 	MOV64   x1, SCTLR_EL1_DEFAULT
+@@ -901,6 +935,10 @@
+ 	mov	lr, x21
+ #endif
+ 
++#if defined(BERGAMOTA)
++	BERGAMOTA_STAGE_BAND 4, 0xffff00ff	/* 5 magenta: jumping to arm_init */
++#endif
++
+ 	// Return to arm_init()
+ 	ret
+ 

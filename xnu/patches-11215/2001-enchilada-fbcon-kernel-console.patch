@@ -1,0 +1,32 @@
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -1012,6 +1012,18 @@
+ 	// Return early if no serial device phandle was specified either in the
+ 	// devicetree or via bootarg.
+ 	if (!serial_device_phandle_specified) {
++#if defined(BERGAMOTA)
++		/*
++		 * Boards without a UART node (all BERGAMOTA boards): with boot-arg bergamotafbcon=1 the
++		 * framebuffer console fbcon_probe() registered becomes the kernel console, so the log
++		 * is readable on the panel when USB and the persistent log are off (OnePlus 6 bring-up).
++		 */
++		uint32_t bergamota_fbcon_console = 0;
++		PE_parse_boot_argn("bergamotafbcon", &bergamota_fbcon_console, sizeof(bergamota_fbcon_console));
++		if (bergamota_fbcon_console && gPESF != NULL) {
++			goto bergamota_fbcon_only;
++		}
++#endif
+ 		return 0;
+ 	}
+ 
+@@ -1040,6 +1052,9 @@
+ 		panic("Unable to find serial device driver for '%s'", compatible);
+ 	}
+ 
++#if defined(BERGAMOTA)
++bergamota_fbcon_only:
++#endif
+ 	fns = gPESF;
+ 	while (fns != NULL) {
+ 		serial_do_transmit = 1;

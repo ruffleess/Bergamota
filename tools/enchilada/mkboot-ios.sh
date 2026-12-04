@@ -35,7 +35,7 @@ if [ "${GPU:-0}" != 0 ]; then
 	if [ "$GPU" = gl ]; then
 		CMDLINE="${CMDLINE/bergamotagpu=0/bergamotagpu=8} bglrender=1"
 	else
-		CMDLINE="${CMDLINE/bergamotagpu=0/bergamotagpu=8 bergamotagpuuc=1 bergamotagpufreq=gov bergamotagpuboost=7 bergamotaddrmax=2 bergamotafb_flip=${FBFLIP:-1}}"
+		CMDLINE="${CMDLINE/bergamotagpu=0/bergamotagpu=8 bergamotagpuuc=1 bergamotagpufreq=gov bergamotagpuboost=7 bergamotaddrmax=2 bergamotafb_flip=${FBFLIP:-1}${FBHW:+ bergamotafb_hw=$FBHW}${FBZC:+ bergamotafb_zc=$FBZC}}"
 	fi
 fi
 python3 -I tools/mkpayload.py "$KERNEL" "$ADT" enxerto/out/payload-enchilada-ios18.bin --cmdline "$CMDLINE"

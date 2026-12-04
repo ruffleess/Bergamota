@@ -1,7 +1,15 @@
 diff --git a/iokit/Kernel/arm/BergamotaFramebuffer.cpp b/iokit/Kernel/arm/BergamotaFramebuffer.cpp
 --- a/iokit/Kernel/arm/BergamotaFramebuffer.cpp
 +++ b/iokit/Kernel/arm/BergamotaFramebuffer.cpp
-@@ -511,6 +511,13 @@
+@@ -134,6 +134,7 @@
+ #include <IOKit/system.h>
+ #include <pexpert/pexpert.h>
+ #include <kern/clock.h>
++#include <kern/thread_call.h>
+ #include <sys/proc.h>
+ #include <sys/errno.h>
+ 
+@@ -511,6 +512,18 @@
  	AppleARMBacklight *fBacklight;
  	void          blRequest(uint32_t level) { __atomic_store_n(&fBlReq, level | 0x80000000u, __ATOMIC_RELEASE); }
  	void          blackout(void);
@@ -12,10 +20,15 @@ diff --git a/iokit/Kernel/arm/BergamotaFramebuffer.cpp b/iokit/Kernel/arm/Bergam
 +	bool          dcsInit(void);
 +	bool          dsiTx(uint8_t dtype, const uint8_t *data, uint32_t len);
 +	bool          dcsSet(bool on);
++	/* the DSI transfers wait for the vertical blank (up to ~30 ms): a worker thread sends them, never the vsync timer */
++	thread_call_t fDcsCall;
++	uint32_t      fDcsWant;         /* bit 31 valid, bit 16 on, bits 0..11 brightness (0..4095) */
++	bool          fDcsZero;         /* iOS asked for brightness 0 (its "screen off" with the backlight service): panel dark */
++	static void   dcsWork(thread_call_param_t p0, thread_call_param_t p1);
  	uintptr_t     fPixels;          /* kernel mapping of the panel memory */
  	IOMemoryMap  *fMap;
  	BergamotaSurface *fSurface;         /* the panel memory as an IOSurface */
-@@ -854,6 +861,48 @@
+@@ -854,6 +867,54 @@
  				}
  				OSSafeReleaseNULL(dp);
  				OSSafeReleaseNULL(br);
@@ -59,12 +72,38 @@ diff --git a/iokit/Kernel/arm/BergamotaFramebuffer.cpp b/iokit/Kernel/arm/Bergam
 +						fBacklight->setProperty("backlight-marketing-table", mt);
 +						mt->release();
 +					}
-+					IOLog("BERGAMOTA FB: backlight calibration published for CoreBrightness (2..430 nits)\n");
++					/*
++					 * CoreBrightness +0x1463e8: kCFBooleanTrue selects its nits path ("brightness-nits" requests, handled
++					 * in setProperties). Without it the legacy path leaves DisplayBrightness a CFNumber and the slider
++					 * commit telemetry (+0xf6a10, -[__NSCFNumber objectForKey:]) aborts backboardd on every release.
++					 */
++					fBacklight->setProperty("new-backlight-architecture", kOSBooleanTrue);
++					IOLog("BERGAMOTA FB: backlight calibration published for CoreBrightness (2..430 nits, nits path)\n");
 +				}
  				fBacklight->registerService();
  				IOLog("BERGAMOTA FB: backlight service published (0243): backlight-control, brightness 0..4095\n");
  			}
-@@ -2787,9 +2836,189 @@
+@@ -1093,11 +1154,17 @@
+ 		/* 0243: iOS's brightness, on both WLED strings (the floor keeps the panel readable: 0 is iOS's "off", which is
+ 		 * RequestPowerChange's job) */
+ 		uint32_t lvl = req & 0xfffu;
++		if (fb->fDcs) {
++			/* 2010: on the DCS panel 0 means dark (CoreBrightness' screen off), not the floor; the level is kept */
++			fb->fDcsZero = (lvl == 0);
++		}
+ 		if (lvl < 16) {
+ 			lvl = 16;
+ 		}
+-		fb->fBlRaw[0] = (uint16_t)lvl;
+-		fb->fBlRaw[1] = (uint16_t)lvl;
++		if (!(fb->fDcs && fb->fDcsZero)) {
++			fb->fBlRaw[0] = (uint16_t)lvl;
++			fb->fBlRaw[1] = (uint16_t)lvl;
++		}
+ 		if (fb->blSet(true)) {
+ 			fb->fBlReqApplied = req;
+ 		}
+@@ -2787,9 +2854,218 @@
  	return 0;
  }
  
@@ -214,6 +253,30 @@ diff --git a/iokit/Kernel/arm/BergamotaFramebuffer.cpp b/iokit/Kernel/arm/Bergam
 +	return ok;
 +}
 +
++/*
++ * Worker: applies the newest wanted state, then waits a frame so a slider drag coalesces into a few commands.
++ * A thread call runs one instance at a time per call object (thread_call_enter on a pending/running call only re-arms).
++ */
++void
++AppleCLCD::dcsWork(thread_call_param_t p0, thread_call_param_t)
++{
++	AppleCLCD *fb = (AppleCLCD *)p0;
++	for (int guard = 0; guard < 64; guard++) {
++		uint32_t w = __atomic_exchange_n(&fb->fDcsWant, 0, __ATOMIC_ACQ_REL);
++		if (!(w & 0x80000000u)) {
++			return;
++		}
++		bool on = (w & 0x10000u) != 0;
++		fb->fBlRaw[0] = fb->fBlRaw[1] = (uint16_t)(w & 0xfffu);
++		bool ok = fb->dcsSet(on);
++		static uint32_t logged;
++		if (!ok || logged++ < 32) {
++			IOLog("BERGAMOTA FB: panel %s, brightness %u/4095%s\n", on ? "on" : "off", w & 0xfffu, ok ? "" : " FAILED");
++		}
++		IOSleep(16);
++	}
++}
++
 +bool
 +AppleCLCD::dcsInit(void)
 +{
@@ -238,6 +301,11 @@ diff --git a/iokit/Kernel/arm/BergamotaFramebuffer.cpp b/iokit/Kernel/arm/Bergam
 +		IOLog("BERGAMOTA FB: DCS brightness did not go out: display off = black frame\n");
 +		return false;
 +	}
++	fDcsCall = thread_call_allocate_with_options(&AppleCLCD::dcsWork, this, THREAD_CALL_PRIORITY_KERNEL, 0);
++	if (fDcsCall == NULL) {
++		IOLog("BERGAMOTA FB: DCS worker allocation failed: display off = black frame\n");
++		return false;
++	}
 +	fBlOK = true;
 +	fDcs = true;
 +	IOLog("BERGAMOTA FB: DCS panel control armed: off = DCS display off, on = display on + brightness %u/1023\n", fDcsLevel);
@@ -254,7 +322,7 @@ diff --git a/iokit/Kernel/arm/BergamotaFramebuffer.cpp b/iokit/Kernel/arm/Bergam
  	uint8_t mod = 0, sync = 0;
  	uint16_t raw[BERGAMOTA_WLED_STRINGS];
  
-@@ -2853,7 +3082,7 @@
+@@ -2853,7 +3129,7 @@
  	if (nits != NULL && fFB != NULL) {
  		static uint32_t peak;
  		if (peak == 0) {
@@ -263,14 +331,17 @@ diff --git a/iokit/Kernel/arm/BergamotaFramebuffer.cpp b/iokit/Kernel/arm/Bergam
  			PE_parse_boot_argn("bergamotafb_blnits", &v, sizeof(v));
  			peak = (v >= 50 && v <= 2000) ? (uint32_t)v : 500;
  		}
-@@ -2882,6 +3111,11 @@
+@@ -2882,6 +3158,14 @@
  bool
  AppleCLCD::blSet(bool on)
  {
 +	if (fDcs) {
-+		bool ok = dcsSet(on);
-+		IOLog("BERGAMOTA FB: panel %s%s\n", on ? "on" : "off", ok ? "" : " FAILED");
-+		return ok;
++		/* hand it to the worker; report success at once (a failure is logged by the worker) */
++		bool lit = on && !fDcsZero;
++		__atomic_store_n(&fDcsWant, 0x80000000u | (lit ? 0x10000u : 0u) | (fBlRaw[0] & 0xfffu), __ATOMIC_RELEASE);
++		(void)thread_call_enter(fDcsCall);
++		fBlPos = on ? BERGAMOTA_FB_BL_STEPS : 0;
++		return true;
 +	}
  	if (!on) {
  		uint16_t now[BERGAMOTA_WLED_STRINGS];

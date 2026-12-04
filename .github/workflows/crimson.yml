@@ -11,6 +11,11 @@ on:
       crimson_sha:
         description: ry-diffusion/Crimson commit (reviewed)
         default: 2d7455b9309bea31a3cdaa9830272f066cb922d8
+  # workflow_dispatch needs the file on the default branch; on the enchilada branch a push of this file starts it
+  push:
+    branches: [enchilada]
+    paths:
+      - ".github/workflows/crimson.yml"
 
 concurrency:
   group: crimson-${{ github.ref }}

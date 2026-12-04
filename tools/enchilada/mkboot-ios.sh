@@ -25,11 +25,18 @@ case " $CMDLINE " in *" bergamotacharger=2 "*) echo "refusing: Poco F1 board wri
 mkdir -p enxerto/out
 python3 -I tools/mkadt.py "$ADT" --board enchilada --highmem --display-scale 2 --identity d22ap --points 414x896
 # GPU=1: Adreno 630 firmware in the ADT (research/gpu-fw: linux-firmware a630_gmu/sqe, the OnePlus 6 zap from
-# sdm845-mainline/firmware-oneplus-sdm845 split by tools/zap-split.py), kernel GPU stage 8 and the bglrender launcher.
-if [ "${GPU:-0}" = 1 ]; then
+# sdm845-mainline/firmware-oneplus-sdm845 split by tools/zap-split.py) and kernel GPU stage 8 with the user client Crimson's
+# libdrm opens (upstream's Crimson boot-args with bergamotafb_flip=1, which waits for the GPU properly: copy mode showed black boxes;
+# bergamotafb_hw=1, the MDP scaler, is untested here).
+# GPU=gl: the older bglrender GL launcher instead of Crimson.
+if [ "${GPU:-0}" != 0 ]; then
 	python3 -I tools/adt-gpufw.py "$ADT" "${ADT%.adt}-gpufw.adt" --fw research/gpu-fw/dl --zap research/gpu-fw/zap
 	ADT=${ADT%.adt}-gpufw.adt
-	CMDLINE="${CMDLINE/bergamotagpu=0/bergamotagpu=8} bglrender=1"
+	if [ "$GPU" = gl ]; then
+		CMDLINE="${CMDLINE/bergamotagpu=0/bergamotagpu=8} bglrender=1"
+	else
+		CMDLINE="${CMDLINE/bergamotagpu=0/bergamotagpu=8 bergamotagpuuc=1 bergamotagpufreq=gov bergamotagpuboost=7 bergamotaddrmax=2 bergamotafb_flip=${FBFLIP:-1}}"
+	fi
 fi
 python3 -I tools/mkpayload.py "$KERNEL" "$ADT" enxerto/out/payload-enchilada-ios18.bin --cmdline "$CMDLINE"
 BOARD=enchilada CHARGER=0 CHARGE=0 enxerto/build.sh "$PWD/enxerto/out/payload-enchilada-ios18.bin" >/dev/null

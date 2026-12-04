@@ -1,0 +1,171 @@
+diff --git a/iokit/Kernel/arm/hid/BergamotaHID.cpp b/iokit/Kernel/arm/hid/BergamotaHID.cpp
+--- a/iokit/Kernel/arm/hid/BergamotaHID.cpp
++++ b/iokit/Kernel/arm/hid/BergamotaHID.cpp
+@@ -354,6 +354,8 @@
+ public:
+ 	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
+ 	void key(UInt32 usage, bool down);
++	void keyPage(UInt32 page, UInt32 usage, bool down);
++	unsigned clientCount() { return _clients ? _clients->getCount() : 0; }
+ protected:
+ 	virtual UInt32 getPrimaryUsagePage() APPLE_KEXT_OVERRIDE { return kHIDPage_Consumer; }
+ 	virtual UInt32 getPrimaryUsage() APPLE_KEXT_OVERRIDE { return kHIDUsage_Csmr_ConsumerControl; }
+@@ -431,11 +433,17 @@
+ void
+ BergamotaHIDButtons::key(UInt32 usage, bool down)
+ {
+-	IOHIDEvent *event = IOHIDEvent::keyboardEvent(mach_absolute_time(), kHIDPage_Consumer, usage, down);
++	keyPage(kHIDPage_Consumer, usage, down);
++}
++
++void
++BergamotaHIDButtons::keyPage(UInt32 page, UInt32 usage, bool down)
++{
++	IOHIDEvent *event = IOHIDEvent::keyboardEvent(mach_absolute_time(), page, usage, down);
+ 
+ 	if (event) {
+-		IOLog("BERGAMOTA HID: key 0x%x %s (%u clients)\n", (unsigned)usage, down ? "down" : "up",
+-		    _clients ? _clients->getCount() : 0);
++		IOLog("BERGAMOTA HID: key 0x%x:0x%x %s (%u clients)\n", (unsigned)page, (unsigned)usage,
++		    down ? "down" : "up", clientCount());
+ 		dispatchEvent(event);
+ 		event->release();
+ 	}
+@@ -636,6 +644,28 @@
+ 	}
+ }
+ 
++/*
++ * A two-position switch as a level key (the ring/silent switch): usage page
++ * and usage from the caller. Returns the buttons service's client count, 0
++ * when there is no service or nobody listens yet (the event is still sent).
++ */
++extern "C" int
++bergamota_hid_switch(unsigned page, unsigned usage, int on)
++{
++	if (!gBergamotaButtons) {
++		return 0;
++	}
++	gBergamotaButtons->keyPage(page, usage, on != 0);
++	return (int)gBergamotaButtons->clientCount();
++}
++
++/* Clients of the buttons service (backboardd), 0 before it exists. */
++extern "C" int
++bergamota_hid_buttons_clients(void)
++{
++	return gBergamotaButtons ? (int)gBergamotaButtons->clientCount() : 0;
++}
++
+ extern "C" void
+ bergamota_hid_touch(int finger, int down, int x, int y)
+ {
+diff --git a/bsd/dev/bergamota_keys.c b/bsd/dev/bergamota_keys.c
+--- a/bsd/dev/bergamota_keys.c
++++ b/bsd/dev/bergamota_keys.c
+@@ -22,6 +22,8 @@
+ 
+ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
+ extern void bergamota_hid_key(int key, int down);
++extern int bergamota_hid_switch(unsigned page, unsigned usage, int on);
++extern int bergamota_hid_buttons_clients(void);
+ void bergamota_keys_init(void);
+ 
+ #define KEYS_CORE_PA     0x0c440000u
+@@ -40,6 +42,20 @@
+ static uint16_t keys_gpio2_base, keys_gpio2_ppid, keys_gpio2_apid = KEYS_NO_APID;
+ static uint32_t keys_version, keys_last_status;
+ static bool keys_started;
++/*
++ * OnePlus 6 alert slider as the ring/silent switch: only its top position
++ * (Silent, TLMM GPIO126, active low, external pull: mainline
++ * sdm845-oneplus-common alert-slider switch-top) counts; middle (Vibrate,
++ * GPIO52) and bottom (Ring, GPIO24) both mean ring. Read-only: the pin's
++ * configuration belongs to firmware. Sent as a keyboard level event,
++ * default telephony page Ring Enable (0x0b:0x2d), on = ring;
++ * bergamotaringer=<page<<16|usage> and bergamotaringerinv=1 override.
++ */
++#define SLIDER_TLMM_EAST_PA 0x03500000u
++#define SLIDER_SILENT_PIN   126u
++static vm_offset_t slider_pin;
++static unsigned slider_page = 0x0bu, slider_usage = 0x2du;
++static int slider_inv;
+ static int keys_sleep_chan;
+ 
+ static uint32_t
+@@ -102,6 +118,59 @@
+ 	thread_block(THREAD_CONTINUE_NULL);
+ }
+ 
++/* Debounced (3 polls, 60 ms); resent whenever backboardd (re)connects. */
++static void
++keys_slider_poll(void)
++{
++	static int stable = -1, cand = -1, count, sent = -1, clients;
++	if (!slider_pin) {
++		return;
++	}
++	int silent = !(*(volatile uint32_t *)(slider_pin + 4u) & 1u);
++	if (silent != cand) {
++		cand = silent;
++		count = 0;
++	}
++	if (count < 3 && ++count == 3) {
++		stable = cand;
++	}
++	int now = bergamota_hid_buttons_clients();
++	if (stable >= 0 && now > 0 && (stable != sent || clients == 0)) {
++		int ring = !stable ^ slider_inv;
++		printf("BERGAMOTA KEYS: slider %s -> %#x:%#x %s (%d clients)\n",
++		    stable ? "silent" : "ring", slider_page, slider_usage, ring ? "on" : "off", now);
++		(void)bergamota_hid_switch(slider_page, slider_usage, ring);
++		sent = stable;
++	}
++	clients = now;
++}
++
++static void
++keys_slider_init(void)
++{
++	unsigned sel = 0;
++	vm_offset_t base = ml_io_map(SLIDER_TLMM_EAST_PA + SLIDER_SILENT_PIN * 0x1000u, 0x1000);
++	if (!base) {
++		printf("BERGAMOTA KEYS: slider TLMM mapping failed\n");
++		return;
++	}
++	if (PE_parse_boot_argn("bergamotaringer", &sel, sizeof(sel)) && sel) {
++		slider_page = sel >> 16;
++		slider_usage = sel & 0xffffu;
++	}
++	(void)PE_parse_boot_argn("bergamotaringerinv", &slider_inv, sizeof(slider_inv));
++	slider_inv = !!slider_inv;
++	uint32_t cfg = *(volatile uint32_t *)base, io = *(volatile uint32_t *)(base + 4u);
++	printf("BERGAMOTA KEYS: slider gpio%u cfg=%#x io=%#x usage=%#x:%#x inv=%d\n",
++	    SLIDER_SILENT_PIN, cfg, io, slider_page, slider_usage, slider_inv);
++	/* function select bits 5:2 must be gpio (0) and OE (bit 9) off */
++	if ((cfg & 0x3cu) || (cfg & 0x200u)) {
++		printf("BERGAMOTA KEYS: slider pin not a GPIO input; slider withheld, TLMM unchanged\n");
++		return;
++	}
++	slider_pin = base;
++}
++
+ static void
+ keys_thread(void *arg, wait_result_t result)
+ {
+@@ -124,6 +193,7 @@
+ 		} else {
+ 			errors = 0;
+ 		}
++		keys_slider_poll();
+ 		for (int k = 0; k < 3; ++k) {
+ 			if ((k == 1 ? gok : (k == 2 && g2) ? g2ok : pok) && now[k] != state[k]) {
+ 				state[k] = now[k];
+@@ -155,6 +225,7 @@
+ 		keys_gpio_ppid = 0x0c5u;
+ 		keys_gpio2_base = 0xc400u;      /* volume-down: PM8998 GPIO5 */
+ 		keys_gpio2_ppid = 0x0c4u;
++		keys_slider_init();
+ 	} else if (bergamota_board_beryllium()) {
+ 		keys_gpio_base = 0xc500u;
+ 		keys_gpio_ppid = 0x0c5u;

@@ -82,13 +82,13 @@ diff --git a/bsd/dev/bergamota_keys.c b/bsd/dev/bergamota_keys.c
 + * sdm845-oneplus-common alert-slider switch-top) counts; middle (Vibrate,
 + * GPIO52) and bottom (Ring, GPIO24) both mean ring. Read-only: the pin's
 + * configuration belongs to firmware. Sent as a keyboard level event,
-+ * default telephony page Ring Enable (0x0b:0x2d), on = ring;
++ * telephony page Ring (0x0b:0x2e, what backboardd matches), on = ring;
 + * bergamotaringer=<page<<16|usage> and bergamotaringerinv=1 override.
 + */
 +#define SLIDER_TLMM_EAST_PA 0x03500000u
 +#define SLIDER_SILENT_PIN   126u
 +static vm_offset_t slider_pin;
-+static unsigned slider_page = 0x0bu, slider_usage = 0x2du;
++static unsigned slider_page = 0x0bu, slider_usage = 0x2eu;
 +static int slider_inv;
  static int keys_sleep_chan;
  

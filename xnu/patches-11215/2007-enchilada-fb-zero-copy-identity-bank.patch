@@ -1,0 +1,123 @@
+diff --git a/bsd/dev/bergamota_smmu.c b/bsd/dev/bergamota_smmu.c
+--- a/bsd/dev/bergamota_smmu.c
++++ b/bsd/dev/bergamota_smmu.c
+@@ -39,6 +39,7 @@
+ extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
+ int bergamota_smmu_map_sid(unsigned sid);
+ int bergamota_smmu_probe_sid(unsigned sid, unsigned level);
++int bergamota_smmu_repoint_streams(const unsigned *sids, unsigned nsids);
+ int bergamota_smmu_fault_status(uint32_t *fsr, uint64_t *far, uint32_t *fsynr0, uint32_t *gfsr);
+ 
+ #define SMMU_PA         0x15000000u     /* apps_smmu */
+@@ -333,4 +334,76 @@
+ 	__atomic_store_n(&smmu_lock, 0, __ATOMIC_RELEASE);
+ 	return result;
+ }
++/*
++ * Enchilada (OnePlus 6) zero-copy: ABL leaves the MDP streams (0x880/0xc80,
++ * mask 8) TRANSLATE through its own context bank, which covers the splash
++ * carve-out 1:1 (page flipping scans 0x9d400000.. by physical address and the
++ * picture is right) but not the low pool. A bypass S2CR reads back as fault
++ * under the hypervisor, so every SMR whose match covers one of sids is pointed
++ * at the shared identity-mapped bank instead (IOVA == PA for all DRAM, the
++ * same addresses the display already uses). Only translating entries whose
++ * mask stays inside the listed streams' group are touched. Returns the number
++ * of SMRs repointed (all read back), or -errno with nothing claimed.
++ */
++int
++bergamota_smmu_repoint_streams(const unsigned *sids, unsigned nsids)
++{
++	int error = EIO, done = 0;
++
++	if (__atomic_exchange_n(&smmu_lock, 1, __ATOMIC_ACQUIRE)) {
++		return -EBUSY;
++	}
++	if (smmu_base == 0) {
++		smmu_base = ml_io_map(SMMU_PA, SMMU_SIZE);
++		if (smmu_base == 0) {
++			goto out;
++		}
++	}
++	if (smmu_cb < 0) {
++		error = smmu_bank_create();
++		if (error) {
++			goto out;
++		}
++	}
++	for (unsigned i = 0; i < smmu_nsmr && i < 128; i++) {
++		uint32_t smr = smmu_rd(0x800 + 4 * i);
++		if (!(smr & (1u << 31))) {
++			continue;
++		}
++		uint32_t mask = (smr >> 16) & 0x7fff;
++		bool hit = false;
++		for (unsigned k = 0; k < nsids; k++) {
++			hit = hit || ((smr ^ sids[k]) & ~mask & 0x7fff) == 0;
++		}
++		if (!hit) {
++			continue;
++		}
++		uint32_t s2cr = smmu_rd(0xc00 + 4 * i);
++		if (((s2cr >> 16) & 3) != 0 || mask & ~0xfu) {
++			printf("BERGAMOTA SMMU: repoint: smr %u 0x%x s2cr 0x%x is not a narrow translating entry; left alone\n", i, smr, s2cr);
++			error = EEXIST;
++			done = -1;
++			goto out;
++		}
++		if ((s2cr & 0xff) == (uint32_t)smmu_cb) {
++			done++;
++			continue;
++		}
++		smmu_wr(0xc00 + 4 * i, (uint32_t)smmu_cb);
++		uint32_t now = smmu_rd(0xc00 + 4 * i);
++		printf("BERGAMOTA SMMU: repoint: smr %u 0x%x s2cr 0x%x -> 0x%x (%s)\n", i, smr, s2cr, now,
++		    now == (uint32_t)smmu_cb ? "identity bank" : "REFUSED");
++		if (now != (uint32_t)smmu_cb) {
++			smmu_wr(0xc00 + 4 * i, s2cr);       /* put ABL's bank back */
++			error = EIO;
++			done = -1;
++			goto out;
++		}
++		done++;
++	}
++	error = done > 0 ? 0 : ENOENT;
++out:
++	__atomic_store_n(&smmu_lock, 0, __ATOMIC_RELEASE);
++	return error ? -error : done;
++}
+ #endif /* ARM64_BOARD_CONFIG_BERGAMOTA */
+diff --git a/iokit/Kernel/arm/BergamotaFramebuffer.cpp b/iokit/Kernel/arm/BergamotaFramebuffer.cpp
+--- a/iokit/Kernel/arm/BergamotaFramebuffer.cpp
++++ b/iokit/Kernel/arm/BergamotaFramebuffer.cpp
+@@ -47,6 +47,7 @@
+ #include "../../../bsd/dev/bergamota_board.h"
+ #include "../../../bsd/dev/bergamota_spmi.h"
+ extern "C" int bergamota_smmu_probe_sid(unsigned sid, unsigned level); /* bsd/dev/bergamota_smmu.c, read only */
++extern "C" int bergamota_smmu_repoint_streams(const unsigned *sids, unsigned nsids); /* 2007 */
+ extern "C" void bergamota_fb_stats_publish(const char *text);       /* bsd/dev/bergamota_fb.c: sysctl kern.bergamota_fb */
+ extern "C" int bergamota_fb_hud;
+ extern "C" uint32_t bergamota_gpu_fence_snapshot(void);     /* bsd/dev/bergamota_a630.c (0229) */
+@@ -734,6 +735,23 @@
+ 			fSmmuA = a;
+ 			fSmmuB = b;
+ 			IOLog("BERGAMOTA FB: MDP SMMU streams 0x880 -> %d, 0xc80 -> %d (1 bypass, 2 translate, 3 fault, 4 mixed, 0 none, -1 unreadable)\n", a, b);
++			/*
++			 * 2007, bergamotafb_zcident=1 (OnePlus 6: ABL leaves the MDP translating): with the scaler and page flipping
++			 * up (which already prove ABL's bank maps the carve-out 1:1), point the MDP streams at the shared
++			 * identity bank, so the low pool is reachable at its physical address like under bypass.
++			 */
++			int ident = 0;
++			PE_parse_boot_argn("bergamotafb_zcident", &ident, sizeof(ident));
++			if (zcReq && ident && !fZcOK && a == 2 && b == 2 && fHw && fFlip) {
++				static const unsigned mdp[2] = { 0x880, 0xc80 };
++				int r = bergamota_smmu_repoint_streams(mdp, 2);
++				IOLog("BERGAMOTA FB: bergamotafb_zcident=1: MDP streams -> identity bank: %d SMR(s)%s\n", r,
++				    r > 0 ? ", treated as bypass for zero-copy" : "; zero-copy stays off");
++				if (r > 0) {
++					fZcOK = true;
++					fSmmuA = fSmmuB = 1;
++				}
++			}
+ 		}
+ 		if (zcReq) {
+ 			if (!fHw || !fFlip) {

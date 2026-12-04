@@ -43,7 +43,7 @@ diff --git a/bsd/dev/bergamota_cpufreq.c b/bsd/dev/bergamota_cpufreq.c
 diff --git a/iokit/Kernel/arm/BergamotaFramebuffer.cpp b/iokit/Kernel/arm/BergamotaFramebuffer.cpp
 --- a/iokit/Kernel/arm/BergamotaFramebuffer.cpp
 +++ b/iokit/Kernel/arm/BergamotaFramebuffer.cpp
-@@ -1460,6 +1460,16 @@
+@@ -1460,6 +1460,24 @@
  	    c.scanGpuSubmitFails, c.scanGpuLate, bergamota_abs_us(c.scanGpuWaitMaxAbs), c.queued, c.heldReuse, c.nextDropped, c.orderBack);
  	#undef PER_S
  	bergamota_fb_stats_publish(line);
@@ -51,10 +51,18 @@ diff --git a/iokit/Kernel/arm/BergamotaFramebuffer.cpp b/iokit/Kernel/arm/Bergam
 +		/* 2011: the stats line is longer than a log line: the copy cost separately (where the CPU time goes) */
 +		static uint32_t tick;
 +		if ((tick++ % 10) == 0) {
++#ifndef PER_S
++#define PER_S(n) ((uint64_t)(n) * 100000000ull / winUS)
++#define BERGAMOTA_PERF_UNDEF_PER_S
++#endif
 +			IOLog("BERGAMOTA PERF: fb swaps_s=%u.%02u copy_s=%u.%02u copy_us=%u.%02u copy_us_max=%llu clean_us=%u.%02u cleans=%llu "
 +			    "scan_copy_us=%u.%02u scan_gpu_copies=%llu\n",
 +			    SW_F2(PER_S(dSwaps)), SW_F2(PER_S(dCopy)), SW_F2(copyAvg), bergamota_abs_us(c.copyMaxAbs), SW_F2(clAvg),
 +			    c.cleans, SW_F2(scAvg), c.scanGpuCopies);
++#ifdef BERGAMOTA_PERF_UNDEF_PER_S
++#undef PER_S
++#undef BERGAMOTA_PERF_UNDEF_PER_S
++#endif
 +		}
 +	}
  	if (fStLogSecs != 0 && (fStLogT == 0 || bergamota_abs_us(now - fStLogT) >= (uint64_t)fStLogSecs * 1000000)) {

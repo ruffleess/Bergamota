@@ -9,8 +9,8 @@
 #           bergamotabattery=1 (patch 2008: the OnePlus 6 gauge is a bq27411 on I2C SE2, not the PMI8998 FG), no DDR vote
 #   touch   Synaptics S3706 RMI4 (patch 2004); TOUCHLOG=0 drops the per-frame trace
 #   keys    power (PM8998 PON), volume up/down PM8998 GPIO6/5, read-only (patch 2005)
-#   off     GPU (GPU=1), modem, DSPs,
-#           Wi-Fi, BT, sensors; bergamotapanicreboot=0 and no watchdog so a panic stays on screen
+#   off     GPU (GPU=1), modem/Wi-Fi/BT (RADIO=probe|wifi|bt, below), DSPs,
+#           sensors; bergamotapanicreboot=0 and no watchdog so a panic stays on screen
 #   display bergamotafb_keepon=1: no input yet, so display-off requests are ignored (lock screen stays visible);
 #           bergamotafb_noconsole=1 so the GUI is not covered (CMDLINE=... with bergamotaearlyfb=1 bergamotafbcon=1
 #           first instead puts the whole kernel log on the panel). Past 607 characters mkpayload.py moves the rest to
@@ -44,6 +44,25 @@ if [ "${GPU:-0}" != 0 ]; then
 		CMDLINE="${CMDLINE/bergamotagpu=0/bergamotagpu=8 bergamotagpuuc=1 bergamotagpufreq=gov bergamotagpuboost=7 bergamotaddrmax=2 bergamotafb_flip=${FBFLIP:-1} bergamotafb_hw=${FBHW:-1}${FBZC:+ bergamotafb_zc=$FBZC bergamotafb_zcident=1}}"
 	fi
 fi
+# RADIO (patch 2009 adapts upstream's WCN3990 code to the OnePlus 6 carve-outs, A/B partitions and host-cap quirk):
+#   probe  bergamotawlan=3: read-only inventory (GPT, modem/bluetooth FAT, image addresses vs carve-outs), no modem start
+#   wifi   bergamotawlan=5 bergamota80211=3 + /arm-io/wlan: modem + WLAN firmware, iOS Wi-Fi through the stand-in
+#   bt     bergamotawlan=2 bergamotabt=1 + /arm-io/bluetooth: Bluetooth (upstream runs either Wi-Fi or Bluetooth, not both)
+# The explicit bergamotamss=0/bergamotampss=0 would override the service's gates, so they are dropped for wifi.
+case "${RADIO:-}" in
+'') ;;
+probe) CMDLINE="${CMDLINE/bergamotawlan=0/bergamotawlan=3}" ;;
+wifi)
+	python3 -I tools/adt-wlan.py "$ADT" "${ADT%.adt}-wlan.adt"
+	ADT=${ADT%.adt}-wlan.adt
+	CMDLINE="${CMDLINE/bergamotawlan=0/bergamotawlan=5 bergamota80211=3${WLANDELAY:+ bergamotawlandelay=$WLANDELAY}}"
+	CMDLINE="${CMDLINE/ bergamotamss=0 bergamotampss=0/}" ;;
+bt)
+	python3 -I tools/adt-bluetooth.py "$ADT" "${ADT%.adt}-bt.adt"
+	ADT=${ADT%.adt}-bt.adt
+	CMDLINE="${CMDLINE/bergamotawlan=0 bergamotabt=0/bergamotawlan=2 bergamotabt=1 bergamotabtfast=1 bergamotabtibs=1 bergamotawlandelay=${WLANDELAY:-30}}" ;;
+*) echo "RADIO=$RADIO: probe, wifi or bt" >&2; exit 1 ;;
+esac
 python3 -I tools/mkpayload.py "$KERNEL" "$ADT" enxerto/out/payload-enchilada-ios18.bin --cmdline "$CMDLINE"
 BOARD=enchilada CHARGER=0 CHARGE=0 enxerto/build.sh "$PWD/enxerto/out/payload-enchilada-ios18.bin" >/dev/null
 cp enxerto/out/enxerto-boot.img "$OUT"

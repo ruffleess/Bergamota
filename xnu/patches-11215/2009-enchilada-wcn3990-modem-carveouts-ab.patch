@@ -1,0 +1,319 @@
+diff --git a/bsd/dev/beryllium_wlan.c b/bsd/dev/beryllium_wlan.c
+--- a/bsd/dev/beryllium_wlan.c
++++ b/bsd/dev/beryllium_wlan.c
+@@ -61,6 +61,23 @@
+ #include "bergamota_wpa.h"
+ #include <sys/random.h>
+ 
++/*
++ * 2009: OnePlus 6 (enchilada) keeps the stock sdm845.dtsi carve-outs (its live DT, mainline
++ * sdm845-oneplus-common.dtsi): wlan_msa 0x8df00000, mpss 0x8e000000 (same 120 MiB), mba 0x96500000,
++ * slpi 0x96700000, and rmtfs-region@f5b00000 (0x202000, qcom,use-guard-pages: the modem's window is
++ * 0xf5b01000 + 2 MiB, as Linux rmtfs_mem.c). The Poco F1 moved them; its values stay the default.
++ */
++static inline bool
++wl_enchilada(void)
++{
++	static int cached = -1;
++	if (cached < 0) {
++		cached = bergamota_board_is("oneplus,enchilada") ? 1 : 0;
++	}
++	return cached == 1;
++}
++#define WL_BOARD_PA(be, en)     (wl_enchilada() ? (en) : (be))
++
+ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
+ extern kern_return_t thread_terminate(thread_t);
+ extern int bergamota_ufs_read_part(const char *name, uint64_t off, void *dst, uint64_t len);
+@@ -927,14 +944,15 @@
+ 		}
+ 		err = mdt_summarise(&fat, "image/modem.mdt", "MPSS", &mdt);
+ 		if (!err) {
+-			/* DT carve-outs (live DT = Linux beryllium dtsi): mpss 0x8e400000+0x7800000,
+-			 * mba 0x96900000+0x200000, wlan msa 0x8e300000+0x100000 */
+-			printf("BERGAMOTA WLAN: MPSS image %#x..%#x vs carve-out 0x8e400000..0x95c00000: %s\n", mdt.lo, mdt.hi,
++			/* DT carve-outs: mpss MSS_MPSS_PA + 0x7800000, mba MSS_MBA_PA + 0x200000 (per board, 2009) */
++			uint64_t mlo = WL_BOARD_PA(0x8e400000ull, 0x8e000000ull), mhi = mlo + 0x7800000ull;
++			printf("BERGAMOTA WLAN: MPSS image %#x..%#x vs carve-out %#llx..%#llx: %s\n", mdt.lo, mdt.hi, mlo, mhi,
+ 			    mdt.relocatable ? "relocatable (loader picks the base)" :
+-			    (mdt.lo >= 0x8e400000u && mdt.hi <= 0x95c00000u) ? "fits" : "DOES NOT FIT at its fixed address");
++			    (mdt.lo >= mlo && mdt.hi <= mhi) ? "fits" : "DOES NOT FIT at its fixed address");
+ 		}
+ 		if (!fat_open(&fat, "image/mba.mbn", &cl, &size)) {
+-			printf("BERGAMOTA WLAN: MBA %u bytes vs 2 MiB carve-out (0x96900000): %s\n", size,
++			printf("BERGAMOTA WLAN: MBA %u bytes vs 2 MiB carve-out (%#llx): %s\n", size,
++			    WL_BOARD_PA(0x96900000ull, 0x96500000ull),
+ 			    size <= 0x200000 ? "fits" : "TOO BIG");
+ 		}
+ 	} else {
+@@ -973,9 +991,9 @@
+ #define MSS_QMP_PA              0x0c300000u     /* aoss_qmp message RAM, 0x400 bytes */
+ #define MSS_APSS_SHARED_PA      0x17990000u     /* doorbell: +12, bit = channel 0 (qcom-apcs-ipc sdm845) */
+ #define MSS_HALT_PA             0x01f63000u     /* tcsr_regs_1 0x1f60000: halt q6 +0x3000, nc +0x4000, modem +0x5000 */
+-#define MSS_MBA_PA              0x96900000ull   /* beryllium mba_region, 2 MiB */
++#define MSS_MBA_PA              WL_BOARD_PA(0x96900000ull, 0x96500000ull)   /* mba_region, 2 MiB */
+ #define MSS_MBA_SIZE            0x200000u
+-#define MSS_MPSS_PA             0x8e400000ull   /* beryllium mpss_region, 120 MiB */
++#define MSS_MPSS_PA             WL_BOARD_PA(0x8e400000ull, 0x8e000000ull)   /* mpss_region, 120 MiB */
+ #define MSS_MPSS_SIZE           0x7800000u
+ /*
+  * MPSS metadata (ELF headers + hash segment) for the MBA to authenticate. RMB_PMI_META_DATA is a 32-bit
+@@ -2210,7 +2228,7 @@
+  * thread; nothing takes the GLINK/SMP2P interrupts. EFS partitions are only read: writes land in a RAM
+  * copy of the partition (rmtfs -o), so the modem reads back what it wrote and storage is never touched.
+  */
+-#define RMTFS_MEM_PA            0xf6301000ull   /* beryllium rmtfs_mem (sdm845-xiaomi-beryllium-common.dtsi) */
++#define RMTFS_MEM_PA            WL_BOARD_PA(0xf6301000ull, 0xf5b01000ull)   /* rmtfs_mem (enchilada: after the guard page) */
+ #define RMTFS_MEM_SIZE          0x200000u
+ #define GLINK_DESC_ITEM         478u            /* SMEM_GLINK_NATIVE_XPRT_DESCRIPTOR */
+ #define GLINK_TX_ITEM           479u            /* XPRT_FIFO_0: ours */
+@@ -3722,7 +3740,7 @@
+  * (ath10k_hw_power_on at probe); like the Bluetooth stage, they are never voted off.
+  */
+ #define WLFW_PORT_LOCAL         0x4003u         /* our client socket (qmi_handle_init) */
+-#define WLFW_MSA_PA             0x8e300000ull   /* beryllium wlan_msa_mem */
++#define WLFW_MSA_PA             WL_BOARD_PA(0x8e300000ull, 0x8df00000ull)   /* wlan_msa_mem */
+ #define WLFW_MSA_SIZE           0x100000u
+ #define WLFW_CLIENT_ID          0x4b4e454cu     /* ATH10K_QMI_CLIENT_ID */
+ #define WLFW_MAX_DATA           6144u           /* QMI_WLFW_MAX_DATA_SIZE_V01 */
+@@ -3730,7 +3748,7 @@
+ #define SCM_VMID_WLAN           0x18u
+ #define SCM_VMID_WLAN_CE        0x19u
+ enum { WF_IND_REGISTER = 0x20, WF_FW_READY_IND = 0x21, WF_CAP = 0x24, WF_BDF_DOWNLOAD = 0x25, WF_CAL_REPORT = 0x26,
+-       WF_MSA_READY_IND = 0x2b, WF_MSA_INFO = 0x2d, WF_MSA_READY = 0x2e };
++       WF_MSA_READY_IND = 0x2b, WF_MSA_INFO = 0x2d, WF_MSA_READY = 0x2e, WF_HOST_CAP = 0x34 };
+ enum { WS_OFF, WS_IND, WS_MSA_INFO, WS_MSA_READY, WS_CAP, WS_WAIT_MSA_IND, WS_BDF, WS_CAL, WS_WAIT_FW_READY, WS_READY,
+        WS_CFG, WS_MODE, WS_CE, WS_HTC_READY, WS_HTC_CONNECT, WS_WMI_WAIT_SVC, WS_WMI_SVC_READY, WS_WMI_INIT,
+        WS_WMI_READY, WS_SCAN_SETUP, WS_SCANNING, WS_SCAN_DONE, WS_MODE_OFF, WS_FAILED };
+@@ -3791,6 +3809,42 @@
+ 	}
+ }
+ 
++static void wf_fail(const char *why, uint16_t err);
++
++static void
++wf_msa_info(void)
++{
++	uint8_t *b = wf.buf;
++	uint32_t n = 7, size = WLFW_MSA_SIZE;
++	uint64_t pa = WLFW_MSA_PA;
++	wf_tlv(b, &n, 0x01, &pa, 8);
++	wf_tlv(b, &n, 0x02, &size, 4);
++	wf_request(WF_MSA_INFO, b, n, WS_MSA_INFO);
++}
++
++/*
++ * 2009: ath10k_qmi_host_cap_send_sync() with ATH10K_SNOC_FLAG_8BIT_HOST_CAP_QUIRK (enchilada DT):
++ * daemon_support valid, 0, as a 1-byte TLV 0x10. bergamotawlfwhostcap=0 skips it (beryllium's skip quirk),
++ * 1 sends it; default 1 on enchilada, 0 elsewhere.
++ */
++static bool
++wf_host_cap_wanted(void)
++{
++	unsigned v = wl_enchilada() ? 1u : 0u;
++	(void)PE_parse_boot_argn("bergamotawlfwhostcap", &v, sizeof(v));
++	return v != 0;
++}
++
++static void
++wf_host_cap(void)
++{
++	uint8_t *b = wf.buf, zero = 0;
++	uint32_t n = 7;
++	wf_tlv(b, &n, 0x10, &zero, 1);
++	printf("BERGAMOTA IPC: wlfw: host-cap (8-bit daemon_support = 0)\n");
++	wf_request(WF_HOST_CAP, b, n, WS_IND);
++}
++
+ static void
+ wf_fail(const char *why, uint16_t err)
+ {
+@@ -5334,13 +5388,21 @@
+ 			wf_fail("ind-register rejected", err);
+ 		} else if (st & 0x2) {          /* QMI_WLFW_FW_READY_V01: already up */
+ 			wf.state = WS_READY;
++		} else if (wf_host_cap_wanted()) {
++			wf_host_cap();
++		} else {
++			wf_msa_info();
++		}
++		break;
++	}
++	case WF_HOST_CAP: {
++		/* ath10k accepts success or QMI_ERR_MALFORMED_MSG (1) */
++		printf("BERGAMOTA IPC: wlfw: host-cap result %u error %u\n", res, err);
++		ipc_note(" wlfw host-cap %u/%u;", res, err);
++		if (res && err != 1) {
++			wf_fail("host-cap rejected", err);
+ 		} else {
+-			uint8_t *b = wf.buf;
+-			uint32_t n = 7, size = WLFW_MSA_SIZE;
+-			uint64_t pa = WLFW_MSA_PA;
+-			wf_tlv(b, &n, 0x01, &pa, 8);
+-			wf_tlv(b, &n, 0x02, &size, 4);
+-			wf_request(WF_MSA_INFO, b, n, WS_MSA_INFO);
++			wf_msa_info();
+ 		}
+ 		break;
+ 	}
+@@ -9057,7 +9119,41 @@
+ 	return false;
+ }
+ 
+-/* Linux name first, then Android's file names */
++/*
++ * 2009: read image/NAME from the phone's own bluetooth partition (FAT; "bluetooth", or the active slot's
++ * bluetooth_a/_b through bergamota_ufs.c), read-only, into a kalloc_data buffer (freed by
++ * bergamota_a630_fw_put = kfree_data). Private FAT buffers: the shared ones belong to the modem thread.
++ */
++static bool
++wl_qca_fw_part(const char *name, void **buf, size_t *len)
++{
++	struct wl_fat f;
++	uint32_t cl = 0, size = 0;
++	char path[48];
++	bool ok = false;
++	uint8_t *fb = kalloc_data(FAT_BUF_MAX, Z_WAITOK), *db = kalloc_data(DIR_BUF_MAX, Z_WAITOK);
++	void *out = NULL;
++	snprintf(path, sizeof(path), "image/%s", name);
++	if (fb && db && !fat_mount_buf(&f, "bluetooth", fb, db) && !fat_open(&f, path, &cl, &size) &&
++	    size > 0 && size <= 0x100000 && (out = kalloc_data(size, Z_WAITOK)) &&
++	    !fat_read_chain(&f, cl, 0, out, size)) {
++		*buf = out;
++		*len = size;
++		ok = true;
++		printf("BERGAMOTA WLAN: BT fw: loaded %s from the bluetooth partition (%u bytes)\n", path, size);
++	} else if (out) {
++		kfree_data(out, size);
++	}
++	if (fb) {
++		kfree_data(fb, FAT_BUF_MAX);
++	}
++	if (db) {
++		kfree_data(db, DIR_BUF_MAX);
++	}
++	return ok;
++}
++
++/* Linux name first, then Android's file names; then (2009) the same names in the bluetooth partition */
+ static bool
+ wl_qca_fw_load(const char *name, const char *fallback, void **buf, size_t *len)
+ {
+@@ -9065,6 +9161,9 @@
+ 		printf("BERGAMOTA WLAN: BT fw: loaded %s (%u bytes)\n", name, (unsigned)*len);
+ 		return true;
+ 	}
++	if (wl_enchilada() && (wl_qca_fw_part(name, buf, len) || wl_qca_fw_part(fallback, buf, len))) {
++		return true;
++	}
+ 	if (strcmp(name, fallback) == 0) {
+ 		printf("BERGAMOTA WLAN: BT fw: %s not found in /usr/standalone/firmware/bergamota/\n", name);
+ 		return false;
+@@ -9681,7 +9780,7 @@
+  */
+ #include <sys/bergamota_sensors.h>
+ 
+-#define SL_PA                   0x96b00000ull   /* beryllium slpi_mem */
++#define SL_PA                   WL_BOARD_PA(0x96b00000ull, 0x96700000ull)   /* slpi_mem */
+ #define SL_SIZE                 0x01400000u
+ #define SL_PAS_ID               12u
+ #define SL_HOST                 3u              /* smem remote pid of smp2p-slpi / glink dsps */
+diff --git a/bsd/dev/bergamota_ufs.c b/bsd/dev/bergamota_ufs.c
+--- a/bsd/dev/bergamota_ufs.c
++++ b/bsd/dev/bergamota_ufs.c
+@@ -876,13 +876,14 @@
+  * lock is dropped, and nothing is cached in the bounce buffer.
+  */
+ #define PART_LUNS       6u
+-#define PART_CACHE_N    8u
++#define PART_CACHE_N    16u
+ static struct {
+ 	char name[24];
+ 	uint8_t lun;
+ 	uint64_t first, nblocks;
+ } part_cache[PART_CACHE_N];
+ static unsigned part_cache_n;
++static uint64_t gpt_last_attr;      /* 2009: attributes of the entry ufs_gpt_find_on_lun found last */
+ 
+ /* Caller holds bergamota_ufs_lock and has set su.lun. */
+ static int
+@@ -926,6 +927,7 @@
+ 		uint64_t f, l;
+ 		memcpy(&f, e + 32, 8);
+ 		memcpy(&l, e + 40, 8);
++		memcpy(&gpt_last_attr, e + 48, 8);
+ 		if (l < f) {
+ 			return ENXIO;
+ 		}
+@@ -936,6 +938,32 @@
+ 	return ENOENT;
+ }
+ 
++/*
++ * 2009: A/B phones (OnePlus 6) have modem_a/modem_b, bluetooth_a/_b, dsp_a/_b. A name that is not in any
++ * GPT is retried with the active slot's suffix: Qualcomm ABL marks the slot it boots with
++ * PART_ATT_ACTIVE (attribute bit 50) on boot_a/boot_b; slot a if neither is marked. Results are cached
++ * under the name asked for, so "modem" costs one GPT scan per boot.
++ */
++static char ufs_slot;
++
++/* Caller holds bergamota_ufs_lock: every LUN's GPT, no cache. */
++static int
++ufs_part_scan(const char *want, uint8_t *lun, uint64_t *first, uint64_t *nblocks)
++{
++	uint8_t saved = su.lun;
++	int error = ENOENT;
++	for (uint8_t l = 0; l < PART_LUNS && error == ENOENT; l++) {
++		su.lun = l;
++		int e = ufs_gpt_find_on_lun(want, first, nblocks);
++		if (e == 0) {
++			*lun = l;
++			error = 0;
++		}
++	}
++	su.lun = saved;
++	return error;
++}
++
+ /* Caller holds bergamota_ufs_lock. */
+ static int
+ ufs_part_locate(const char *want, uint8_t *lun, uint64_t *first, uint64_t *nblocks)
+@@ -948,20 +976,28 @@
+ 			return 0;
+ 		}
+ 	}
+-	if (strlen(want) >= sizeof(part_cache[0].name)) {
++	size_t n = strlen(want);
++	if (n >= sizeof(part_cache[0].name)) {
+ 		return EINVAL;
+ 	}
+-	uint8_t saved = su.lun;
+-	int error = ENOENT;
+-	for (uint8_t l = 0; l < PART_LUNS && error == ENOENT; l++) {
+-		su.lun = l;
+-		int e = ufs_gpt_find_on_lun(want, first, nblocks);
+-		if (e == 0) {
+-			*lun = l;
+-			error = 0;
++	int error = ufs_part_scan(want, lun, first, nblocks);
++	if (error == ENOENT && n >= 1 && n + 3 <= sizeof(part_cache[0].name) && !(n > 2 && want[n - 2] == '_')) {
++		if (!ufs_slot) {
++			uint8_t l;
++			uint64_t f, c;
++			bool a = !ufs_part_scan("boot_a", &l, &f, &c) && ((gpt_last_attr >> 50) & 1u);
++			bool b = !ufs_part_scan("boot_b", &l, &f, &c) && ((gpt_last_attr >> 50) & 1u);
++			ufs_slot = (b && !a) ? 'b' : 'a';
++			printf("BERGAMOTA UFS: A/B partitions, active slot %c (boot_a active=%d boot_b active=%d)\n",
++			    ufs_slot, a, b);
++		}
++		char name[24];
++		snprintf(name, sizeof(name), "%s_%c", want, ufs_slot);
++		error = ufs_part_scan(name, lun, first, nblocks);
++		if (!error) {
++			printf("BERGAMOTA UFS: partition %s -> %s (LUN %u)\n", want, name, *lun);
+ 		}
+ 	}
+-	su.lun = saved;
+ 	if (!error && part_cache_n < PART_CACHE_N) {
+ 		strlcpy(part_cache[part_cache_n].name, want, sizeof(part_cache[0].name));
+ 		part_cache[part_cache_n].lun = *lun;

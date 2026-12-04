@@ -1,0 +1,77 @@
+name: Crimson (Metal on Turnip for iOS)
+
+# Builds the four Crimson dylibs that tools/renegade (feature "crimson") installs in /usr/local/lib/crimson:
+# crimson-inject.dylib + libdrm.2.dylib (ios/inject/build.sh), libturnip.dylib (ios/turnip/build-turnip.sh: Mesa 26.2.5
+# + Crimson's patch) and libcrimson.dylib (ios/build.sh). Crimson is checked out at a pinned, reviewed commit.
+# Output artifact "crimson-dylibs": put the files in research/crimson (or RENEGADE_CRIMSON_DIR), then `renegade update`.
+
+on:
+  workflow_dispatch:
+    inputs:
+      crimson_sha:
+        description: ry-diffusion/Crimson commit (reviewed)
+        default: 2d7455b9309bea31a3cdaa9830272f066cb922d8
+
+concurrency:
+  group: crimson-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 150
+    env:
+      CRIMSON_SHA: ${{ inputs.crimson_sha || '2d7455b9309bea31a3cdaa9830272f066cb922d8' }}
+      WORK: ${{ github.workspace }}/work
+    steps:
+      - name: Bergamota checkout
+        uses: actions/checkout@v4
+        with:
+          path: bergamota
+
+      - name: Crimson checkout (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: ry-diffusion/Crimson
+          ref: ${{ env.CRIMSON_SHA }}
+          path: crimson
+
+      - name: Toolchain
+        run: |
+          set -euxo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          brew install llvm bison glslang ninja pkg-config || true
+          python3 -m venv "$WORK/venv"
+          "$WORK/venv/bin/pip" install -q meson mako pyyaml packaging
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          git clone -q --depth 1 --branch libdrm-2.4.124 https://gitlab.freedesktop.org/mesa/drm.git "$WORK/libdrm-src"
+          # Crimson's ios/build.sh assumes Apple-silicon Homebrew (/opt/homebrew); this runner's prefix differs.
+          BP="$(brew --prefix)"
+          sed -i '' "s|/opt/homebrew|$BP|g" crimson/ios/build.sh
+          grep -n "$BP" crimson/ios/build.sh
+
+      - name: crimson-inject + libdrm stand-in
+        run: BERGAMOTA="$GITHUB_WORKSPACE/bergamota" crimson/ios/inject/build.sh "$GITHUB_WORKSPACE/out"
+
+      - name: Turnip (Mesa 26.2.5)
+        run: |
+          JOBS=$(sysctl -n hw.ncpu) GPU_METAL_WORK="$WORK" GPU_EAGL_VENV="$WORK/venv" GPU_EAGL_LIBDRM="$WORK/libdrm-src" \
+            BERGAMOTA="$GITHUB_WORKSPACE/bergamota" crimson/ios/turnip/build-turnip.sh "$GITHUB_WORKSPACE/out" \
+            || { tail -60 "$WORK/mesa-crimson26/setup-ios.log" 2>/dev/null; exit 1; }
+
+      - name: libcrimson
+        run: BERGAMOTA="$GITHUB_WORKSPACE/bergamota" crimson/ios/build.sh "$GITHUB_WORKSPACE/out"
+
+      - name: Summary
+        run: |
+          cd out
+          rm -rf *.dSYM
+          ls -l
+          shasum -a 256 *.dylib | tee SHA256SUMS
+          for f in *.dylib; do xcrun otool -hv "$f" | tail -1; xcrun otool -L "$f" | head -8; done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crimson-dylibs
+          path: out/

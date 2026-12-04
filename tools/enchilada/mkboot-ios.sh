@@ -6,7 +6,7 @@
 #   kept    SoC-level parts the Poco F1 proved: SMP (cpus=8), UFS rw + persistent log, USB (bergamotausb=2,
 #           for SSH), CPU governor, framebuffer copy mode at 2x
 #   changed bergamotacharger=1 (read-only by default; CHARGER=2 charges with FCC capped, see below),
-#           bergamotabattery=${BATTERY:-1} (the OnePlus 6 gauge is a bq27411 on I2C, not the PMI8998 FG), no DDR vote
+#           bergamotabattery=1 (patch 2008: the OnePlus 6 gauge is a bq27411 on I2C SE2, not the PMI8998 FG), no DDR vote
 #   touch   Synaptics S3706 RMI4 (patch 2004); TOUCHLOG=0 drops the per-frame trace
 #   keys    power (PM8998 PON), volume up/down PM8998 GPIO6/5, read-only (patch 2005)
 #   off     GPU (GPU=1), modem, DSPs,

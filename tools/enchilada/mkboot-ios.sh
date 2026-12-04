@@ -5,7 +5,7 @@
 # hardware or needs the GPU:
 #   kept    SoC-level parts the Poco F1 proved: SMP (cpus=8), UFS rw + persistent log, USB (bergamotausb=2,
 #           for SSH), CPU governor, framebuffer copy mode at 2x
-#   changed bergamotacharger=1 (read-only: the beryllium ICL/FCC values are not for this battery),
+#   changed bergamotacharger=1 (read-only by default; CHARGER=2 charges with FCC capped, see below),
 #           bergamotabattery=0 (the OnePlus 6 gauge is a bq27411 on I2C, not the PMI8998 FG), no DDR vote
 #   touch   Synaptics S3706 RMI4 (patch 2004); TOUCHLOG=0 drops the per-frame trace
 #   keys    power (PM8998 PON), volume up/down PM8998 GPIO6/5, read-only (patch 2005)
@@ -20,8 +20,14 @@ cd "$(dirname "$0")/../.."
 KERNEL=${1:?kernel Mach-O}
 OUT=${2:-enxerto/out/enchilada-ios18.img}
 ADT=enxerto/out/enchilada-hi-2x-xr.adt
-CMDLINE=${CMDLINE:-"bergamotafb_keepon=1 bergamotafb_noconsole=1 debug=0xc serial=3 cpus=8 -noprogress rd=ufsroot0 unentitled_ios_sim_launch=1 ignition_level=1 wdt_test=no_user_checkin ufsrw=1 rootrw=1 launchd_unsecure_cache=1 wdt=-1 bergamotafb_hz=60 bergamotafb_copyearly=1 bergamotafb_vsync=1 bergamotafb_scale=2 bergamotausb=2 bergamotabattery=0 bergamotacharger=1 bergamotaarm64e=1 launchd_disable_all_timeouts=1 bergamotacores=0xf1 ufswait=1 bergamotapanicreboot=0 bergamotatouch=1 bergamotatouchdelay=30 bergamotatouchlog=${TOUCHLOG:-1} bergamotakeys=1 bergamotaringer=${RINGER:-0xb002e} bergamotaringerinv=${RINGERINV:-0} bergamotagpu=0 bergamotawlan=0 bergamotabt=0 bergamotaslpi=0 bergamotamss=0 bergamotampss=0 bergamotasensors=0"}
-case " $CMDLINE " in *" bergamotacharger=2 "*) echo "refusing: Poco F1 board writes on a OnePlus 6" >&2; exit 1 ;; esac
+CMDLINE=${CMDLINE:-"bergamotafb_keepon=1 bergamotafb_noconsole=1 debug=0xc serial=3 cpus=8 -noprogress rd=ufsroot0 unentitled_ios_sim_launch=1 ignition_level=1 wdt_test=no_user_checkin ufsrw=1 rootrw=1 launchd_unsecure_cache=1 wdt=-1 bergamotafb_hz=60 bergamotafb_copyearly=1 bergamotafb_vsync=1 bergamotafb_scale=2 bergamotausb=2 bergamotabattery=0 bergamotacharger=${CHARGER:-1}${CHARGER:+ bergamotacharger_fcc=${FCC:-1500}} bergamotaarm64e=1 launchd_disable_all_timeouts=1 bergamotacores=0xf1 ufswait=1 bergamotapanicreboot=0 bergamotatouch=1 bergamotatouchdelay=30 bergamotatouchlog=${TOUCHLOG:-1} bergamotakeys=1 bergamotaringer=${RINGER:-0xb002e} bergamotaringerinv=${RINGERINV:-0} bergamotagpu=0 bergamotawlan=0 bergamotabt=0 bergamotaslpi=0 bergamotamss=0 bergamotampss=0 bergamotasensors=0"}
+# CHARGER=2: the PMI8998 charger in control mode, with the fast-charge current capped for this battery (mainline
+# sdm845-oneplus-common: 3300 mAh, voltage-max 4.4 V, constant-charge-current-max 1.8 A; the driver's float voltage
+# cap of 4.395 V is already below 4.4 V). The beryllium default FCC (2000 mA) is refused.
+case " $CMDLINE " in *" bergamotacharger=2 "*)
+	fcc=$(printf %s " $CMDLINE " | grep -oE ' bergamotacharger_fcc=[0-9]+ ' | grep -oE '[0-9]+')
+	if [ -z "$fcc" ] || [ "$fcc" -gt 1800 ]; then echo "refusing: bergamotacharger=2 needs bergamotacharger_fcc <= 1800 (OnePlus 6 battery)" >&2; exit 1; fi ;;
+esac
 mkdir -p enxerto/out
 python3 -I tools/mkadt.py "$ADT" --board enchilada --highmem --display-scale 2 --identity d22ap --points 414x896
 # GPU=1: Adreno 630 firmware in the ADT (research/gpu-fw: linux-firmware a630_gmu/sqe, the OnePlus 6 zap from

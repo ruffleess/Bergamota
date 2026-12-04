@@ -1,0 +1,62 @@
+diff --git a/bsd/dev/bergamota_cpufreq.c b/bsd/dev/bergamota_cpufreq.c
+--- a/bsd/dev/bergamota_cpufreq.c
++++ b/bsd/dev/bergamota_cpufreq.c
+@@ -488,9 +488,38 @@
+ 	}
+ }
+ 
++/* 2011: every CPU's busy share over the log period (the governor only keeps the busiest per cluster) */
++static void
++cf_log_cpus(void)
++{
++	static uint64_t prev_idle[8], prev_abs;
++	uint64_t now = mach_absolute_time();
++	char line[256];
++	size_t n = snprintf(line, sizeof(line), "BERGAMOTA PERF: busy%%");
++	for (unsigned c = 0; c < cf_ncpus && c < 8; c++) {
++		uint64_t idle = bergamota_processor_idle_time((int)c);
++		if (idle == ~0ULL) {
++			n += snprintf(line + n, sizeof(line) - n, " c%u=-", c);
++			continue;
++		}
++		uint64_t wall = now - prev_abs, didle = idle - prev_idle[c];
++		prev_idle[c] = idle;
++		uint32_t busy = (prev_abs == 0 || wall == 0) ? 0 : (didle >= wall ? 0 : (uint32_t)((wall - didle) * 100 / wall));
++		n += snprintf(line + n, sizeof(line) - n, " c%u=%u%s", c, busy, (cf_rec_mask & (1ULL << c)) ? "" : "(off)");
++		if (n >= sizeof(line)) {
++			break;
++		}
++	}
++	prev_abs = now;
++	printf("%s\n", line);
++}
++
+ static void
+ cf_log_summary(unsigned id, struct cf_domain *d)
+ {
++	if (id == 0) {
++		cf_log_cpus();
++	}
+ 	char line[512];
+ 	size_t n = 0;
+ 	n += snprintf(line + n, sizeof(line) - n, "BERGAMOTA CPUFREQ: %s cluster%u load %u%% idx %u (%u kHz) changes %u tis_ms(%us):",
+diff --git a/iokit/Kernel/arm/BergamotaFramebuffer.cpp b/iokit/Kernel/arm/BergamotaFramebuffer.cpp
+--- a/iokit/Kernel/arm/BergamotaFramebuffer.cpp
++++ b/iokit/Kernel/arm/BergamotaFramebuffer.cpp
+@@ -1460,6 +1460,16 @@
+ 	    c.scanGpuSubmitFails, c.scanGpuLate, bergamota_abs_us(c.scanGpuWaitMaxAbs), c.queued, c.heldReuse, c.nextDropped, c.orderBack);
+ 	#undef PER_S
+ 	bergamota_fb_stats_publish(line);
++	{
++		/* 2011: the stats line is longer than a log line: the copy cost separately (where the CPU time goes) */
++		static uint32_t tick;
++		if ((tick++ % 10) == 0) {
++			IOLog("BERGAMOTA PERF: fb swaps_s=%u.%02u copy_s=%u.%02u copy_us=%u.%02u copy_us_max=%llu clean_us=%u.%02u cleans=%llu "
++			    "scan_copy_us=%u.%02u scan_gpu_copies=%llu\n",
++			    SW_F2(PER_S(dSwaps)), SW_F2(PER_S(dCopy)), SW_F2(copyAvg), bergamota_abs_us(c.copyMaxAbs), SW_F2(clAvg),
++			    c.cleans, SW_F2(scAvg), c.scanGpuCopies);
++		}
++	}
+ 	if (fStLogSecs != 0 && (fStLogT == 0 || bergamota_abs_us(now - fStLogT) >= (uint64_t)fStLogSecs * 1000000)) {
+ 		fStLogT = now;
+ 		IOLog("BERGAMOTA FB: stats %s", line);

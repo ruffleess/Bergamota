@@ -1,0 +1,219 @@
+diff --git a/iokit/Kernel/arm/BergamotaFramebuffer.cpp b/iokit/Kernel/arm/BergamotaFramebuffer.cpp
+--- a/iokit/Kernel/arm/BergamotaFramebuffer.cpp
++++ b/iokit/Kernel/arm/BergamotaFramebuffer.cpp
+@@ -511,6 +511,13 @@
+ 	AppleARMBacklight *fBacklight;
+ 	void          blRequest(uint32_t level) { __atomic_store_n(&fBlReq, level | 0x80000000u, __ATOMIC_RELEASE); }
+ 	void          blackout(void);
++	/* 2010: OnePlus 6 AMOLED (Samsung SOFEF00 / AMS628NW01) has no backlight: DCS commands through DSI0 */
++	vm_offset_t   fDsi;
++	bool          fDcs, fDcsOff;
++	uint32_t      fDcsLevel;        /* last brightness sent, 0..1023 */
++	bool          dcsInit(void);
++	bool          dsiTx(uint8_t dtype, const uint8_t *data, uint32_t len);
++	bool          dcsSet(bool on);
+ 	uintptr_t     fPixels;          /* kernel mapping of the panel memory */
+ 	IOMemoryMap  *fMap;
+ 	BergamotaSurface *fSurface;         /* the panel memory as an IOSurface */
+@@ -2787,9 +2794,189 @@
+ 	return 0;
+ }
+ 
++/*
++ * 2010: DSI0 command transmission without memory: the controller's test-pattern DMA FIFO, as Qualcomm's downstream
++ * dsi_ctrl_hw_cmn_kickoff_fifo_command() (offsets of dsi_ctrl_reg.h, absolute from the DSI0 base 0xae94000;
++ * mainline dsi.xml lists them 4 lower for 6G hosts). Packet layout of mainline dsi_cmd_dma_add(): header bytes
++ * d0, d1, data type, flags (BIT7 last, BIT6 long), then the payload padded with 0xff. The command is sent in high
++ * speed right after a VIDEO_DONE (as dsi_wait4video_eng_busy(): in the vertical blank), with CMD_MODE_EN set for the
++ * transfer and DSI_CTRL restored afterwards (msm_dsi_host_xfer_prepare/restore). No DSI interrupt is unmasked: only
++ * status bits are polled. Runs on the vsync timer and at start (single caller at a time).
++ */
++#define DSI0_PA                     0x0ae94000u
++#define DSI_R_CTRL                  0x004u
++#define DSI_R_STATUS                0x008u
++#define DSI_R_DMA_CTRL              0x03cu
++#define DSI_R_DMA_LEN               0x04cu
++#define DSI_R_TRIG_CTRL             0x084u
++#define DSI_R_DMA_SW_TRIGGER        0x090u
++#define DSI_R_INT_CTRL              0x110u
++#define DSI_R_TPG_CTRL              0x15cu
++#define DSI_R_TPG_DMA_FIFO          0x17cu
++#define DSI_INT_MASKS               0x02220202u     /* the MASK_* bits of INT_CTRL: kept as found */
++#define DSI_INT_DMA_DONE            (1u << 0)
++#define DSI_INT_VIDEO_DONE          (1u << 16)
++
++static inline uint32_t dsi_rd(vm_offset_t b, uint32_t o) { return *(volatile uint32_t *)(b + o); }
++static inline void dsi_wr(vm_offset_t b, uint32_t o, uint32_t v) { *(volatile uint32_t *)(b + o) = v; __asm__ volatile ("dsb sy" ::: "memory"); }
++
++bool
++AppleCLCD::dsiTx(uint8_t dtype, const uint8_t *data, uint32_t len)
++{
++	uint8_t buf[16];
++	uint32_t n;
++	bool lng = dtype == 0x39;
++	if (fDsi == 0 || len > (lng ? 8u : 2u)) {
++		return false;
++	}
++	bzero(buf, sizeof(buf));
++	if (lng) {
++		buf[0] = (uint8_t)len;
++		buf[1] = 0;
++		buf[2] = dtype;
++		buf[3] = 0x80 | 0x40;
++		memcpy(buf + 4, data, len);
++		n = 4 + ((len + 3) & ~3u);
++		for (uint32_t i = 4 + len; i < n; i++) {
++			buf[i] = 0xff;
++		}
++	} else {
++		buf[0] = len > 0 ? data[0] : 0;
++		buf[1] = len > 1 ? data[1] : 0;
++		buf[2] = dtype;
++		buf[3] = 0x80;
++		n = 4;
++	}
++	vm_offset_t d = fDsi;
++	uint32_t ctrl = dsi_rd(d, DSI_R_CTRL);
++	if (!(ctrl & 1u)) {
++		IOLog("BERGAMOTA FB: DCS: DSI0 is not enabled (CTRL %#x); nothing sent\n", ctrl);
++		return false;
++	}
++	/* vertical blank: wait (at most ~25 ms) for the end of the active video, then 2 ms */
++	uint32_t ic = dsi_rd(d, DSI_R_INT_CTRL);
++	if (ctrl & 2u) {
++		dsi_wr(d, DSI_R_INT_CTRL, (ic & DSI_INT_MASKS) | DSI_INT_VIDEO_DONE);
++		for (int i = 0; i < 250 && !(dsi_rd(d, DSI_R_INT_CTRL) & DSI_INT_VIDEO_DONE); i++) {
++			IODelay(100);
++		}
++		IODelay(2000);
++	}
++	uint32_t trig = dsi_rd(d, DSI_R_TRIG_CTRL);
++	if ((trig & 7u) != 4u) {
++		dsi_wr(d, DSI_R_TRIG_CTRL, (trig & ~7u) | 4u);      /* DMA trigger: software */
++	}
++	dsi_wr(d, DSI_R_CTRL, ctrl | 4u | 1u);                  /* CMD_MODE_EN | ENABLE for the transfer */
++	dsi_wr(d, DSI_R_INT_CTRL, (dsi_rd(d, DSI_R_INT_CTRL) & DSI_INT_MASKS) | DSI_INT_DMA_DONE);
++	dsi_wr(d, DSI_R_TPG_CTRL, (1u << 1) | (1u << 2) | (3u << 16));
++	for (uint32_t i = 0; i < n; i += 4) {
++		uint32_t w = (uint32_t)buf[i] | ((uint32_t)buf[i + 1] << 8) | ((uint32_t)buf[i + 2] << 16) | ((uint32_t)buf[i + 3] << 24);
++		dsi_wr(d, DSI_R_TPG_DMA_FIFO, w);
++	}
++	if ((n / 4) & 1u) {
++		dsi_wr(d, DSI_R_TPG_DMA_FIFO, 0);
++	}
++	uint32_t dc = dsi_rd(d, DSI_R_DMA_CTRL);
++	dc &= ~((1u << 31) | (1u << 26));                       /* no broadcast, high speed */
++	dc |= 1u << 28;                                         /* embedded mode */
++	dsi_wr(d, DSI_R_DMA_CTRL, dc);
++	dsi_wr(d, DSI_R_DMA_LEN, n);
++	dsi_wr(d, DSI_R_DMA_SW_TRIGGER, 1);
++	bool done = false;
++	for (int i = 0; i < 400 && !done; i++) {               /* 40 ms */
++		done = (dsi_rd(d, DSI_R_INT_CTRL) & DSI_INT_DMA_DONE) != 0;
++		if (!done) {
++			IODelay(100);
++		}
++	}
++	uint32_t st = dsi_rd(d, DSI_R_STATUS);
++	dsi_wr(d, DSI_R_INT_CTRL, (dsi_rd(d, DSI_R_INT_CTRL) & DSI_INT_MASKS) | DSI_INT_DMA_DONE);
++	dsi_wr(d, DSI_R_TPG_CTRL, 0);
++	dsi_wr(d, DSI_R_CTRL, ctrl);
++	static uint32_t logged;
++	if (!done || logged++ < 24) {
++		IOLog("BERGAMOTA FB: DCS %#x %02x %02x %02x: %s (status %#x)\n", dtype, len > 0 ? data[0] : 0,
++		    len > 1 ? data[1] : 0, len > 2 ? data[2] : 0, done ? "sent" : "NO DMA-DONE within 40 ms", st);
++	}
++	return done;
++}
++
++/* 0x51 SET_DISPLAY_BRIGHTNESS, 16 bit big endian (mipi_dsi_dcs_set_display_brightness_large; panel max 1023) */
++bool
++AppleCLCD::dcsSet(bool on)
++{
++	if (!on) {
++		const uint8_t off[1] = { 0x28 };                /* SET_DISPLAY_OFF (sofef00_panel_off) */
++		bool ok = dsiTx(0x05, off, 1);
++		fDcsOff = ok || fDcsOff;
++		if (ok) {
++			fBlPos = 0;
++		}
++		return ok;
++	}
++	uint32_t lvl = ((uint32_t)fBlRaw[0] * 1023u + 2047u) / 4095u;
++	if (lvl < 2) {
++		lvl = 2;
++	}
++	if (lvl > 1023) {
++		lvl = 1023;
++	}
++	const uint8_t br[3] = { 0x51, (uint8_t)(lvl >> 8), (uint8_t)lvl };
++	bool ok = lvl == fDcsLevel || dsiTx(0x39, br, 3);
++	if (ok) {
++		fDcsLevel = lvl;
++	}
++	if (fDcsOff) {
++		const uint8_t onc[1] = { 0x29 };                /* SET_DISPLAY_ON */
++		if (dsiTx(0x05, onc, 1)) {
++			fDcsOff = false;
++		} else {
++			ok = false;
++		}
++	}
++	if (ok) {
++		fBlPos = BERGAMOTA_FB_BL_STEPS;
++	}
++	return ok;
++}
++
++bool
++AppleCLCD::dcsInit(void)
++{
++	int en = 1, start = 2048;
++	PE_parse_boot_argn("bergamotafb_dcs", &en, sizeof(en));
++	PE_parse_boot_argn("bergamotafb_dcsbl", &start, sizeof(start));     /* 0..4095 (iOS scale); Linux default 512/1023 */
++	if (!en) {
++		IOLog("BERGAMOTA FB: DCS panel control off (bergamotafb_dcs=0): display off = black frame\n");
++		return false;
++	}
++	fDsi = ml_io_map(DSI0_PA, 0x1000);
++	if (fDsi == 0) {
++		IOLog("BERGAMOTA FB: DCS: DSI0 mapping failed\n");
++		return false;
++	}
++	IOLog("BERGAMOTA FB: DSI0 CTRL %#x STATUS %#x DMA_CTRL %#x TRIG_CTRL %#x INT_CTRL %#x TPG %#x\n",
++	    dsi_rd(fDsi, DSI_R_CTRL), dsi_rd(fDsi, DSI_R_STATUS), dsi_rd(fDsi, DSI_R_DMA_CTRL), dsi_rd(fDsi, DSI_R_TRIG_CTRL),
++	    dsi_rd(fDsi, DSI_R_INT_CTRL), dsi_rd(fDsi, DSI_R_TPG_CTRL));
++	fBlRaw[0] = fBlRaw[1] = (uint16_t)(start < 16 ? 16 : (start > 4095 ? 4095 : start));
++	fDcsLevel = 0xffffffffu;
++	if (!dcsSet(true)) {
++		IOLog("BERGAMOTA FB: DCS brightness did not go out: display off = black frame\n");
++		return false;
++	}
++	fBlOK = true;
++	fDcs = true;
++	IOLog("BERGAMOTA FB: DCS panel control armed: off = DCS display off, on = display on + brightness %u/1023\n", fDcsLevel);
++	return true;
++}
++
+ void
+ AppleCLCD::blInit(void)
+ {
++	if (bergamota_board_is("oneplus,enchilada")) {
++		(void)dcsInit();
++		return;
++	}
+ 	uint8_t mod = 0, sync = 0;
+ 	uint16_t raw[BERGAMOTA_WLED_STRINGS];
+ 
+@@ -2882,6 +3069,11 @@
+ bool
+ AppleCLCD::blSet(bool on)
+ {
++	if (fDcs) {
++		bool ok = dcsSet(on);
++		IOLog("BERGAMOTA FB: panel %s%s\n", on ? "on" : "off", ok ? "" : " FAILED");
++		return ok;
++	}
+ 	if (!on) {
+ 		uint16_t now[BERGAMOTA_WLED_STRINGS];
+ 		if (bergamota_wled_read16(0, &now[0]) == 0 && bergamota_wled_read16(1, &now[1]) == 0 &&

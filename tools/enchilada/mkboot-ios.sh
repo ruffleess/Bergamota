@@ -12,8 +12,9 @@
 #   off     GPU (GPU=1), modem/Wi-Fi/BT (RADIO=probe|wifi|bt, below), DSPs,
 #           sensors; bergamotapanicreboot=0 and no watchdog so a panic stays on screen
 #   display display off/on follows iOS (patch 2010: DCS display off/on + brightness through DSI0; KEEPON=1 ignores
-#           display-off requests, the bring-up behaviour before touch and the power key worked; BLSVC=1 publishes the
-#           brightness service upstream keeps off: it slowed iOS to 1 fps on the Poco F1);
+#           display-off requests, the bring-up behaviour before touch and the power key worked; BLSVC (default 1) publishes
+#           the brightness service (slider, lock = panel dark; patch 2010 gives CoreBrightness the calibration and nits
+#           path it needs; BLSVC=0 = off as upstream);
 #           bergamotafb_noconsole=1 so the GUI is not covered (CMDLINE=... with bergamotaearlyfb=1 bergamotafbcon=1
 #           first instead puts the whole kernel log on the panel). Past 607 characters mkpayload.py moves the rest to
 #           /chosen bergamota-bootargs-extra (xnu 1145).
@@ -22,7 +23,7 @@ cd "$(dirname "$0")/../.."
 KERNEL=${1:?kernel Mach-O}
 OUT=${2:-enxerto/out/enchilada-ios18.img}
 ADT=enxerto/out/enchilada-hi-2x-xr.adt
-CMDLINE=${CMDLINE:-"bergamotafb_keepon=${KEEPON:-0}${BLSVC:+ bergamotafb_blsvc=$BLSVC} bergamotafb_noconsole=1 debug=0xc serial=3 cpus=8 -noprogress rd=ufsroot0 unentitled_ios_sim_launch=1 ignition_level=1 wdt_test=no_user_checkin ufsrw=1 rootrw=1 launchd_unsecure_cache=1 wdt=-1 bergamotafb_hz=60 bergamotafb_copyearly=1 bergamotafb_vsync=1 bergamotafb_scale=2 bergamotausb=2 bergamotabattery=${BATTERY:-1} bergamotacharger=${CHARGER:-1}${CHARGER:+ bergamotacharger_fcc=${FCC:-1500} bergamotacharger_icl=${ICL:-1500}} bergamotaarm64e=1 launchd_disable_all_timeouts=1 bergamotacores=${CORES:-0xf1}${CPU0:+ bergamotacores_cpu0=$CPU0} ufswait=1 bergamotapanicreboot=0 bergamotatouch=1 bergamotatouchdelay=30 bergamotatouchlog=${TOUCHLOG:-1} bergamotakeys=1 bergamotaringer=${RINGER:-0xb002e} bergamotaringerinv=${RINGERINV:-0} bergamotagpu=0 bergamotawlan=0 bergamotabt=0 bergamotaslpi=0 bergamotamss=0 bergamotampss=0 bergamotasensors=0"}
+CMDLINE=${CMDLINE:-"bergamotafb_keepon=${KEEPON:-0} bergamotafb_blsvc=${BLSVC:-1} bergamotafb_noconsole=1 debug=0xc serial=3 cpus=8 -noprogress rd=ufsroot0 unentitled_ios_sim_launch=1 ignition_level=1 wdt_test=no_user_checkin ufsrw=1 rootrw=1 launchd_unsecure_cache=1 wdt=-1 bergamotafb_hz=60 bergamotafb_copyearly=1 bergamotafb_vsync=1 bergamotafb_scale=2 bergamotausb=2 bergamotabattery=${BATTERY:-1} bergamotacharger=${CHARGER:-1}${CHARGER:+ bergamotacharger_fcc=${FCC:-1500} bergamotacharger_icl=${ICL:-1500}} bergamotaarm64e=1 launchd_disable_all_timeouts=1 bergamotacores=${CORES:-0xf1}${CPU0:+ bergamotacores_cpu0=$CPU0} ufswait=1 bergamotapanicreboot=0 bergamotatouch=1 bergamotatouchdelay=30 bergamotatouchlog=${TOUCHLOG:-1} bergamotakeys=1 bergamotaringer=${RINGER:-0xb002e} bergamotaringerinv=${RINGERINV:-0} bergamotagpu=0 bergamotawlan=0 bergamotabt=0 bergamotaslpi=0 bergamotamss=0 bergamotampss=0 bergamotasensors=0"}
 # CHARGER=2: the PMI8998 charger in control mode, with the fast-charge current capped for this battery (mainline
 # sdm845-oneplus-common: 3300 mAh, voltage-max 4.4 V, constant-charge-current-max 1.8 A; the driver's float voltage
 # cap of 4.395 V is already below 4.4 V). The beryllium default FCC (2000 mA) is refused.

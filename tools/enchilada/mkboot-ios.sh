@@ -22,7 +22,7 @@ cd "$(dirname "$0")/../.."
 KERNEL=${1:?kernel Mach-O}
 OUT=${2:-enxerto/out/enchilada-ios18.img}
 ADT=enxerto/out/enchilada-hi-2x-xr.adt
-CMDLINE=${CMDLINE:-"bergamotafb_keepon=${KEEPON:-0}${BLSVC:+ bergamotafb_blsvc=$BLSVC} bergamotafb_noconsole=1 debug=0xc serial=3 cpus=8 -noprogress rd=ufsroot0 unentitled_ios_sim_launch=1 ignition_level=1 wdt_test=no_user_checkin ufsrw=1 rootrw=1 launchd_unsecure_cache=1 wdt=-1 bergamotafb_hz=60 bergamotafb_copyearly=1 bergamotafb_vsync=1 bergamotafb_scale=2 bergamotausb=2 bergamotabattery=${BATTERY:-1} bergamotacharger=${CHARGER:-1}${CHARGER:+ bergamotacharger_fcc=${FCC:-1500} bergamotacharger_icl=${ICL:-1500}} bergamotaarm64e=1 launchd_disable_all_timeouts=1 bergamotacores=0xf1 ufswait=1 bergamotapanicreboot=0 bergamotatouch=1 bergamotatouchdelay=30 bergamotatouchlog=${TOUCHLOG:-1} bergamotakeys=1 bergamotaringer=${RINGER:-0xb002e} bergamotaringerinv=${RINGERINV:-0} bergamotagpu=0 bergamotawlan=0 bergamotabt=0 bergamotaslpi=0 bergamotamss=0 bergamotampss=0 bergamotasensors=0"}
+CMDLINE=${CMDLINE:-"bergamotafb_keepon=${KEEPON:-0}${BLSVC:+ bergamotafb_blsvc=$BLSVC} bergamotafb_noconsole=1 debug=0xc serial=3 cpus=8 -noprogress rd=ufsroot0 unentitled_ios_sim_launch=1 ignition_level=1 wdt_test=no_user_checkin ufsrw=1 rootrw=1 launchd_unsecure_cache=1 wdt=-1 bergamotafb_hz=60 bergamotafb_copyearly=1 bergamotafb_vsync=1 bergamotafb_scale=2 bergamotausb=2 bergamotabattery=${BATTERY:-1} bergamotacharger=${CHARGER:-1}${CHARGER:+ bergamotacharger_fcc=${FCC:-1500} bergamotacharger_icl=${ICL:-1500}} bergamotaarm64e=1 launchd_disable_all_timeouts=1 bergamotacores=${CORES:-0xf1}${CPU0:+ bergamotacores_cpu0=$CPU0} ufswait=1 bergamotapanicreboot=0 bergamotatouch=1 bergamotatouchdelay=30 bergamotatouchlog=${TOUCHLOG:-1} bergamotakeys=1 bergamotaringer=${RINGER:-0xb002e} bergamotaringerinv=${RINGERINV:-0} bergamotagpu=0 bergamotawlan=0 bergamotabt=0 bergamotaslpi=0 bergamotamss=0 bergamotampss=0 bergamotasensors=0"}
 # CHARGER=2: the PMI8998 charger in control mode, with the fast-charge current capped for this battery (mainline
 # sdm845-oneplus-common: 3300 mAh, voltage-max 4.4 V, constant-charge-current-max 1.8 A; the driver's float voltage
 # cap of 4.395 V is already below 4.4 V). The beryllium default FCC (2000 mA) is refused.
@@ -37,13 +37,22 @@ python3 -I tools/mkadt.py "$ADT" --board enchilada --highmem --display-scale 2 -
 # libdrm opens (upstream's Crimson boot-args with bergamotafb_flip=1, which waits for the GPU properly: copy mode showed black boxes;
 # bergamotafb_hw=1, the MDP scaler, is untested here).
 # GPU=gl: the older bglrender GL launcher instead of Crimson.
+# FBZC=1: zero-copy scan-out (patch 2007 identity bank), copy-mode timing, every frame's cache cleaned (slower in test).
+# FBZC=direct: zero-copy in direct mode (frames scanned as they arrive, SwapWait answers once a frame latched, one frame
+# queued behind the one on the panel) with bergamotafb_zcclean=${ZCCLEAN:-3}: GPU-drawn frames skip the CPU cache clean.
+case "${FBZC:-}" in
+'') ZCARGS= ;;
+1) ZCARGS=" bergamotafb_zc=1 bergamotafb_zcident=1" ;;
+direct) ZCARGS=" bergamotafb_zc=1 bergamotafb_zcident=1 bergamotafb_direct=1 bergamotafb_zcclean=${ZCCLEAN:-3}${SWAPDEPTH:+ bergamotafb_swapdepth=$SWAPDEPTH}" ;;
+*) echo "FBZC=$FBZC: 1 or direct" >&2; exit 1 ;;
+esac
 if [ "${GPU:-0}" != 0 ]; then
 	python3 -I tools/adt-gpufw.py "$ADT" "${ADT%.adt}-gpufw.adt" --fw research/gpu-fw/dl --zap research/gpu-fw/zap
 	ADT=${ADT%.adt}-gpufw.adt
 	if [ "$GPU" = gl ]; then
 		CMDLINE="${CMDLINE/bergamotagpu=0/bergamotagpu=8} bglrender=1"
 	else
-		CMDLINE="${CMDLINE/bergamotagpu=0/bergamotagpu=8 bergamotagpuuc=1 bergamotagpufreq=gov bergamotagpuboost=7 bergamotaddrmax=2 bergamotafb_flip=${FBFLIP:-1} bergamotafb_hw=${FBHW:-1}${FBZC:+ bergamotafb_zc=$FBZC bergamotafb_zcident=1}}"
+		CMDLINE="${CMDLINE/bergamotagpu=0/bergamotagpu=8 bergamotagpuuc=1 bergamotagpufreq=gov bergamotagpuboost=7 bergamotaddrmax=2 bergamotafb_flip=${FBFLIP:-1} bergamotafb_hw=${FBHW:-1}$ZCARGS}"
 	fi
 fi
 # RADIO (patch 2009 adapts upstream's WCN3990 code to the OnePlus 6 carve-outs, A/B partitions and host-cap quirk):

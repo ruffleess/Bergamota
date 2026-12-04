@@ -11,11 +11,8 @@ on:
       crimson_sha:
         description: ry-diffusion/Crimson commit (reviewed)
         default: 2d7455b9309bea31a3cdaa9830272f066cb922d8
-  # workflow_dispatch needs the file on the default branch; on the enchilada branch a push of this file starts it
-  push:
-    branches: [enchilada]
-    paths:
-      - ".github/workflows/crimson.yml"
+  # workflow_dispatch needs the file on the default branch: on the enchilada branch xnu.yml calls this (input what=crimson)
+  workflow_call:
 
 concurrency:
   group: crimson-${{ github.ref }}
@@ -26,7 +23,7 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 150
     env:
-      CRIMSON_SHA: ${{ inputs.crimson_sha || '2d7455b9309bea31a3cdaa9830272f066cb922d8' }}
+      CRIMSON_SHA: 2d7455b9309bea31a3cdaa9830272f066cb922d8
       WORK: ${{ github.workspace }}/work
     steps:
       - name: Bergamota checkout

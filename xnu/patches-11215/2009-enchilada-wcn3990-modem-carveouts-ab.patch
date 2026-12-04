@@ -1,7 +1,7 @@
 diff --git a/bsd/dev/beryllium_wlan.c b/bsd/dev/beryllium_wlan.c
 --- a/bsd/dev/beryllium_wlan.c
 +++ b/bsd/dev/beryllium_wlan.c
-@@ -61,6 +61,23 @@
+@@ -61,7 +61,31 @@
  #include "bergamota_wpa.h"
  #include <sys/random.h>
  
@@ -23,9 +23,35 @@ diff --git a/bsd/dev/beryllium_wlan.c b/bsd/dev/beryllium_wlan.c
 +#define WL_BOARD_PA(be, en)     (wl_enchilada() ? (en) : (be))
 +
  extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
++extern vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, uint32_t flags);
++/*
++ * 2009: the big windows (SMEM 2 MiB, GCC 576 KiB) go the 1134 way too. With the GPU and Crimson running,
++ * the KMA_PERMANENT range ml_io_map() takes from is already exhausted on the OnePlus 6 when the probe
++ * starts (panic "kmem_alloc(..., 2097152, 0x100021): failed with 3" = the SMEM map). Same device attributes.
++ */
++#define WL_MAP_BIG(pa, len)     ml_io_map_unmappable((pa), (len), VM_WIMG_IO)
  extern kern_return_t thread_terminate(thread_t);
  extern int bergamota_ufs_read_part(const char *name, uint64_t off, void *dst, uint64_t len);
-@@ -927,14 +944,15 @@
+ extern int bergamota_ufs_part_size(const char *name, uint8_t *lun, uint64_t *bytes);
+@@ -634,7 +658,7 @@
+ wl_map(void)
+ {
+ 	if (!wl.gcc) {
+-		wl.gcc = ml_io_map(WL_GCC_PA, WL_GCC_SIZE);
++		wl.gcc = WL_MAP_BIG(WL_GCC_PA, WL_GCC_SIZE);
+ 	}
+ 	if (!wl.tlmm) {
+ 		wl.tlmm = ml_io_map(WL_TLMM_E_PA, 0x50000);
+@@ -646,7 +670,7 @@
+ 		wl.smmu = ml_io_map(WL_SMMU_PA, 0x1000 + 0x1000);   /* global space: SMR 0x800, S2CR 0xc00 */
+ 	}
+ 	if (!wl.smem) {
+-		wl.smem = ml_io_map(WL_SMEM_PA, WL_SMEM_SIZE);
++		wl.smem = WL_MAP_BIG(WL_SMEM_PA, WL_SMEM_SIZE);
+ 	}
+ 	if (!wl.mutex) {
+ 		wl.mutex = ml_io_map(WL_MUTEX_PA, 0x4000);
+@@ -927,14 +951,15 @@
  		}
  		err = mdt_summarise(&fat, "image/modem.mdt", "MPSS", &mdt);
  		if (!err) {
@@ -46,7 +72,7 @@ diff --git a/bsd/dev/beryllium_wlan.c b/bsd/dev/beryllium_wlan.c
  			    size <= 0x200000 ? "fits" : "TOO BIG");
  		}
  	} else {
-@@ -973,9 +991,9 @@
+@@ -973,9 +998,9 @@
  #define MSS_QMP_PA              0x0c300000u     /* aoss_qmp message RAM, 0x400 bytes */
  #define MSS_APSS_SHARED_PA      0x17990000u     /* doorbell: +12, bit = channel 0 (qcom-apcs-ipc sdm845) */
  #define MSS_HALT_PA             0x01f63000u     /* tcsr_regs_1 0x1f60000: halt q6 +0x3000, nc +0x4000, modem +0x5000 */
@@ -58,7 +84,7 @@ diff --git a/bsd/dev/beryllium_wlan.c b/bsd/dev/beryllium_wlan.c
  #define MSS_MPSS_SIZE           0x7800000u
  /*
   * MPSS metadata (ELF headers + hash segment) for the MBA to authenticate. RMB_PMI_META_DATA is a 32-bit
-@@ -2210,7 +2228,7 @@
+@@ -2210,7 +2235,7 @@
   * thread; nothing takes the GLINK/SMP2P interrupts. EFS partitions are only read: writes land in a RAM
   * copy of the partition (rmtfs -o), so the modem reads back what it wrote and storage is never touched.
   */
@@ -67,7 +93,7 @@ diff --git a/bsd/dev/beryllium_wlan.c b/bsd/dev/beryllium_wlan.c
  #define RMTFS_MEM_SIZE          0x200000u
  #define GLINK_DESC_ITEM         478u            /* SMEM_GLINK_NATIVE_XPRT_DESCRIPTOR */
  #define GLINK_TX_ITEM           479u            /* XPRT_FIFO_0: ours */
-@@ -3722,7 +3740,7 @@
+@@ -3722,7 +3747,7 @@
   * (ath10k_hw_power_on at probe); like the Bluetooth stage, they are never voted off.
   */
  #define WLFW_PORT_LOCAL         0x4003u         /* our client socket (qmi_handle_init) */
@@ -76,7 +102,7 @@ diff --git a/bsd/dev/beryllium_wlan.c b/bsd/dev/beryllium_wlan.c
  #define WLFW_MSA_SIZE           0x100000u
  #define WLFW_CLIENT_ID          0x4b4e454cu     /* ATH10K_QMI_CLIENT_ID */
  #define WLFW_MAX_DATA           6144u           /* QMI_WLFW_MAX_DATA_SIZE_V01 */
-@@ -3730,7 +3748,7 @@
+@@ -3730,7 +3755,7 @@
  #define SCM_VMID_WLAN           0x18u
  #define SCM_VMID_WLAN_CE        0x19u
  enum { WF_IND_REGISTER = 0x20, WF_FW_READY_IND = 0x21, WF_CAP = 0x24, WF_BDF_DOWNLOAD = 0x25, WF_CAL_REPORT = 0x26,
@@ -85,7 +111,7 @@ diff --git a/bsd/dev/beryllium_wlan.c b/bsd/dev/beryllium_wlan.c
  enum { WS_OFF, WS_IND, WS_MSA_INFO, WS_MSA_READY, WS_CAP, WS_WAIT_MSA_IND, WS_BDF, WS_CAL, WS_WAIT_FW_READY, WS_READY,
         WS_CFG, WS_MODE, WS_CE, WS_HTC_READY, WS_HTC_CONNECT, WS_WMI_WAIT_SVC, WS_WMI_SVC_READY, WS_WMI_INIT,
         WS_WMI_READY, WS_SCAN_SETUP, WS_SCANNING, WS_SCAN_DONE, WS_MODE_OFF, WS_FAILED };
-@@ -3791,6 +3809,42 @@
+@@ -3791,6 +3816,42 @@
  	}
  }
  
@@ -128,13 +154,19 @@ diff --git a/bsd/dev/beryllium_wlan.c b/bsd/dev/beryllium_wlan.c
  static void
  wf_fail(const char *why, uint16_t err)
  {
-@@ -5334,13 +5388,21 @@
+@@ -5334,13 +5395,21 @@
  			wf_fail("ind-register rejected", err);
  		} else if (st & 0x2) {          /* QMI_WLFW_FW_READY_V01: already up */
  			wf.state = WS_READY;
 +		} else if (wf_host_cap_wanted()) {
 +			wf_host_cap();
-+		} else {
+ 		} else {
+-			uint8_t *b = wf.buf;
+-			uint32_t n = 7, size = WLFW_MSA_SIZE;
+-			uint64_t pa = WLFW_MSA_PA;
+-			wf_tlv(b, &n, 0x01, &pa, 8);
+-			wf_tlv(b, &n, 0x02, &size, 4);
+-			wf_request(WF_MSA_INFO, b, n, WS_MSA_INFO);
 +			wf_msa_info();
 +		}
 +		break;
@@ -145,18 +177,21 @@ diff --git a/bsd/dev/beryllium_wlan.c b/bsd/dev/beryllium_wlan.c
 +		ipc_note(" wlfw host-cap %u/%u;", res, err);
 +		if (res && err != 1) {
 +			wf_fail("host-cap rejected", err);
- 		} else {
--			uint8_t *b = wf.buf;
--			uint32_t n = 7, size = WLFW_MSA_SIZE;
--			uint64_t pa = WLFW_MSA_PA;
--			wf_tlv(b, &n, 0x01, &pa, 8);
--			wf_tlv(b, &n, 0x02, &size, 4);
--			wf_request(WF_MSA_INFO, b, n, WS_MSA_INFO);
++		} else {
 +			wf_msa_info();
  		}
  		break;
  	}
-@@ -9057,7 +9119,41 @@
+@@ -7490,7 +7559,7 @@
+ {
+ 	bool ready = false;
+ 	if (!wl.smem) {
+-		wl.smem = ml_io_map(WL_SMEM_PA, WL_SMEM_SIZE);
++		wl.smem = WL_MAP_BIG(WL_SMEM_PA, WL_SMEM_SIZE);
+ 	}
+ 	if (!ms_step(9, "SMP2P outbound item 428 + modem doorbell (first SMEM write)") || !ms_smp2p_out_setup()) {
+ 		goto done;
+@@ -9057,7 +9126,41 @@
  	return false;
  }
  
@@ -199,7 +234,7 @@ diff --git a/bsd/dev/beryllium_wlan.c b/bsd/dev/beryllium_wlan.c
  static bool
  wl_qca_fw_load(const char *name, const char *fallback, void **buf, size_t *len)
  {
-@@ -9065,6 +9161,9 @@
+@@ -9065,6 +9168,9 @@
  		printf("BERGAMOTA WLAN: BT fw: loaded %s (%u bytes)\n", name, (unsigned)*len);
  		return true;
  	}
@@ -209,7 +244,7 @@ diff --git a/bsd/dev/beryllium_wlan.c b/bsd/dev/beryllium_wlan.c
  	if (strcmp(name, fallback) == 0) {
  		printf("BERGAMOTA WLAN: BT fw: %s not found in /usr/standalone/firmware/bergamota/\n", name);
  		return false;
-@@ -9681,7 +9780,7 @@
+@@ -9681,7 +9787,7 @@
   */
  #include <sys/bergamota_sensors.h>
  
@@ -218,6 +253,24 @@ diff --git a/bsd/dev/beryllium_wlan.c b/bsd/dev/beryllium_wlan.c
  #define SL_SIZE                 0x01400000u
  #define SL_PAS_ID               12u
  #define SL_HOST                 3u              /* smem remote pid of smp2p-slpi / glink dsps */
+@@ -10250,7 +10356,7 @@
+ 	printf("BERGAMOTA SLPI: mdt verdict: %s\n", fits ? "loadable into the carve-out" : "NOT loadable (see above)");
+ 	bergamota_log_sync();
+ 	/* 3. SMEM */
+-	wl.smem = wl.smem ? wl.smem : ml_io_map(WL_SMEM_PA, WL_SMEM_SIZE);
++	wl.smem = wl.smem ? wl.smem : WL_MAP_BIG(WL_SMEM_PA, WL_SMEM_SIZE);
+ 	if (!wl.smem) {
+ 		printf("BERGAMOTA SLPI: SMEM mapping failed\n");
+ 		return;
+@@ -13073,7 +13179,7 @@
+ 	if (!sl_step(1, "map SMEM, TCSR mutex, AOSS QMP, APCS doorbells")) {
+ 		return;
+ 	}
+-	wl.smem = wl.smem ? wl.smem : ml_io_map(WL_SMEM_PA, WL_SMEM_SIZE);
++	wl.smem = wl.smem ? wl.smem : WL_MAP_BIG(WL_SMEM_PA, WL_SMEM_SIZE);
+ 	wl.mutex = wl.mutex ? wl.mutex : ml_io_map(WL_MUTEX_PA, 0x4000);
+ 	/* with Wi-Fi up these exist already (the modem stage mapped them): never replace a pointer the other thread uses */
+ 	ms.qmp = ms.qmp ? ms.qmp : ml_io_map(MSS_QMP_PA, 0x1000);
 diff --git a/bsd/dev/bergamota_ufs.c b/bsd/dev/bergamota_ufs.c
 --- a/bsd/dev/bergamota_ufs.c
 +++ b/bsd/dev/bergamota_ufs.c

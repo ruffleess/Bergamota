@@ -15,7 +15,56 @@ diff --git a/iokit/Kernel/arm/BergamotaFramebuffer.cpp b/iokit/Kernel/arm/Bergam
  	uintptr_t     fPixels;          /* kernel mapping of the panel memory */
  	IOMemoryMap  *fMap;
  	BergamotaSurface *fSurface;         /* the panel memory as an IOSurface */
-@@ -2787,9 +2794,189 @@
+@@ -854,6 +861,48 @@
+ 				}
+ 				OSSafeReleaseNULL(dp);
+ 				OSSafeReleaseNULL(br);
++				if (fDcs) {
++					/*
++					 * 2010: CoreBrightness (iOS 18, -[CBDisplayContaineriOS ...] display module setup, CoreBrightness
++					 * +0x14652c) reads "backlight-calibration-parameters" from this service. Without it, its default
++					 * path interpolates the marketing curve before it is loaded (+0x14b9f4: NULL float table at +72,
++					 * backboardd SIGSEGV, every launch: why 0249 had to stay off). The dictionary's numbers are 16.16
++					 * fixed point (CFNumberGetValue as float, then / 65536), none may be missing (no NULL checks);
++					 * "backlight-marketing-table" is a separate CFData of little-endian int32 16.16 nits (length / 4
++					 * entries). Values for the OnePlus 6 AMOLED (about 430 nits at DBV 1023, linear DBV): estimates,
++					 * nothing here reaches the panel except through the nits -> DBV mapping in setProperties.
++					 */
++					static const struct { const char *k; uint32_t v; } cal[] = {
++						{ "current-for-max-backlight", 20 }, { "current-for-mid-backlight", 5 },
++						{ "hardware-max-current-limit", 25 },
++						{ "lMaxProduct", 430 }, { "lMidProduct", 108 }, { "lMinProduct", 2 },
++						{ "lMaxPanel", 430 }, { "lMidPanel", 108 }, { "lMinPanel", 2 },
++						{ "milliAmps2NitsScaleFactor", 21 }, { "digital-dimming-min-nits", 2 },
++						{ "user-accessible-max-nits", 430 },
++					};
++					OSDictionary *cd = OSDictionary::withCapacity(sizeof(cal) / sizeof(cal[0]));
++					for (unsigned i = 0; cd != NULL && i < sizeof(cal) / sizeof(cal[0]); i++) {
++						OSNumber *v = OSNumber::withNumber((unsigned long long)cal[i].v << 16, 32);
++						if (v != NULL) {
++							cd->setObject(cal[i].k, v);
++							v->release();
++						}
++					}
++					if (cd != NULL) {
++						fBacklight->setProperty("backlight-calibration-parameters", cd);
++						cd->release();
++					}
++					uint32_t tbl[16];
++					for (unsigned i = 0; i < 16; i++) {
++						tbl[i] = (uint32_t)((2u + (428u * i * i) / 225u) << 16);  /* 2 .. 430 nits, quadratic */
++					}
++					OSData *mt = OSData::withBytes(tbl, sizeof(tbl));
++					if (mt != NULL) {
++						fBacklight->setProperty("backlight-marketing-table", mt);
++						mt->release();
++					}
++					IOLog("BERGAMOTA FB: backlight calibration published for CoreBrightness (2..430 nits)\n");
++				}
+ 				fBacklight->registerService();
+ 				IOLog("BERGAMOTA FB: backlight service published (0243): backlight-control, brightness 0..4095\n");
+ 			}
+@@ -2787,9 +2836,189 @@
  	return 0;
  }
  
@@ -205,7 +254,16 @@ diff --git a/iokit/Kernel/arm/BergamotaFramebuffer.cpp b/iokit/Kernel/arm/Bergam
  	uint8_t mod = 0, sync = 0;
  	uint16_t raw[BERGAMOTA_WLED_STRINGS];
  
-@@ -2882,6 +3069,11 @@
+@@ -2853,7 +3082,7 @@
+ 	if (nits != NULL && fFB != NULL) {
+ 		static uint32_t peak;
+ 		if (peak == 0) {
+-			int v = 500;
++			int v = fFB->fDcs ? 430 : 500;     /* 2010: OnePlus 6 AMOLED peak (calibration above) */
+ 			PE_parse_boot_argn("bergamotafb_blnits", &v, sizeof(v));
+ 			peak = (v >= 50 && v <= 2000) ? (uint32_t)v : 500;
+ 		}
+@@ -2882,6 +3111,11 @@
  bool
  AppleCLCD::blSet(bool on)
  {

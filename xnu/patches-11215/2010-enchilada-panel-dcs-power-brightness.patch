@@ -103,7 +103,7 @@ diff --git a/iokit/Kernel/arm/BergamotaFramebuffer.cpp b/iokit/Kernel/arm/Bergam
  		if (fb->blSet(true)) {
  			fb->fBlReqApplied = req;
  		}
-@@ -2787,9 +2854,218 @@
+@@ -2787,9 +2854,227 @@
  	return 0;
  }
  
@@ -219,8 +219,16 @@ diff --git a/iokit/Kernel/arm/BergamotaFramebuffer.cpp b/iokit/Kernel/arm/Bergam
 +AppleCLCD::dcsSet(bool on)
 +{
 +	if (!on) {
++		/*
++		 * Brightness 0 first: the AMOLED is black at 0 even if the display-off below does not take (the lock screen
++		 * was seen dim with the last frame); the level is re-sent on the way back on (fDcsLevel reset).
++		 */
++		const uint8_t z[3] = { 0x51, 0x00, 0x00 };
++		bool zok = dsiTx(0x39, z, 3);
++		fDcsLevel = 0xffffffffu;
 +		const uint8_t off[1] = { 0x28 };                /* SET_DISPLAY_OFF (sofef00_panel_off) */
 +		bool ok = dsiTx(0x05, off, 1);
++		IOLog("BERGAMOTA FB: panel dark: brightness 0 %s, display off %s\n", zok ? "sent" : "FAILED", ok ? "sent" : "FAILED");
 +		fDcsOff = ok || fDcsOff;
 +		if (ok) {
 +			fBlPos = 0;
@@ -241,6 +249,7 @@ diff --git a/iokit/Kernel/arm/BergamotaFramebuffer.cpp b/iokit/Kernel/arm/Bergam
 +	}
 +	if (fDcsOff) {
 +		const uint8_t onc[1] = { 0x29 };                /* SET_DISPLAY_ON */
++		IOLog("BERGAMOTA FB: panel lit again, level %u/1023 %s\n", lvl, ok ? "sent" : "FAILED");
 +		if (dsiTx(0x05, onc, 1)) {
 +			fDcsOff = false;
 +		} else {
@@ -322,7 +331,7 @@ diff --git a/iokit/Kernel/arm/BergamotaFramebuffer.cpp b/iokit/Kernel/arm/Bergam
  	uint8_t mod = 0, sync = 0;
  	uint16_t raw[BERGAMOTA_WLED_STRINGS];
  
-@@ -2853,7 +3129,7 @@
+@@ -2853,7 +3138,7 @@
  	if (nits != NULL && fFB != NULL) {
  		static uint32_t peak;
  		if (peak == 0) {
@@ -331,7 +340,7 @@ diff --git a/iokit/Kernel/arm/BergamotaFramebuffer.cpp b/iokit/Kernel/arm/Bergam
  			PE_parse_boot_argn("bergamotafb_blnits", &v, sizeof(v));
  			peak = (v >= 50 && v <= 2000) ? (uint32_t)v : 500;
  		}
-@@ -2882,6 +3158,14 @@
+@@ -2882,6 +3167,14 @@
  bool
  AppleCLCD::blSet(bool on)
  {

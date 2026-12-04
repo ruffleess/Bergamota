@@ -51,6 +51,10 @@ jobs:
           # Crimson's ios/build.sh assumes Apple-silicon Homebrew (/opt/homebrew); this runner's prefix differs.
           BP="$(brew --prefix)"
           sed -i '' "s|/opt/homebrew|$BP|g" crimson/ios/build.sh
+          # ...and takes the first llvm* it finds (llvm@18 here); its .ll fixtures need LLVM 21+ (captures(none)).
+          sed -i '' "s|^LLVM_AS=.*|LLVM_AS=$(brew --prefix llvm)/bin/llvm-as|" crimson/ios/build.sh
+          grep -n '^LLVM_AS=' crimson/ios/build.sh
+          "$(brew --prefix llvm)/bin/llvm-as" --version | head -2
           grep -n "$BP" crimson/ios/build.sh
 
       - name: crimson-inject + libdrm stand-in

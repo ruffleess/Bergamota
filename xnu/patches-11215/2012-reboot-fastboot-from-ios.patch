@@ -1,0 +1,33 @@
+diff --git a/bsd/dev/bergamota_reboot.c b/bsd/dev/bergamota_reboot.c
+--- a/bsd/dev/bergamota_reboot.c
++++ b/bsd/dev/bergamota_reboot.c
+@@ -153,8 +153,9 @@
+ 	return 0;
+ }
+ 
++/* 2012: CTLFLAG_KERN, or kernel_sysctlbyname (berga USB "reboot fastboot", bergamota_usb.c) gets EPERM from sysctl_root */
+ SYSCTL_PROC(_kern, OID_AUTO, bergamota_reboot_mode,
+-    CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sr_sysctl, "A",
++    CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED, 0, 0, sr_sysctl, "A",
+     "Reboot mode of the next reboot: bootloader (fastboot), recovery, bergamota, normal");
+ 
+ /* PSCI SYSTEM_RESET (SMCCC 1.0): fallback when PS_HOLD does not reset. */
+@@ -375,6 +376,18 @@
+ 		printf("BERGAMOTA REBOOT: IMEM restart_reason 0x146bf65c = 0x%08x\n", magic);
+ 	}
+ 	__asm__ volatile ("dsb sy" ::: "memory");
++	/*
++	 * 2012: OnePlus 6 (enchilada): dropping PS_HOLD behind the secure firmware's back is an unexpected reset to its
++	 * XBL, which stops in "Qualcomm CrashDump mode" (seen with berga reboot fastboot). Mainline / postmarketOS reset
++	 * it through PSCI SYSTEM_RESET (psci_sys_reset) and carry the reason in PON_SOFT_RB_SPARE (qcom-pon), as above.
++	 * PS_HOLD stays the fallback.
++	 */
++	if (bergamota_board_is("oneplus,enchilada")) {
++		printf("BERGAMOTA REBOOT: PSCI SYSTEM_RESET (enchilada)\n");
++		sr_psci_system_reset();
++		delay(2000 * 1000);
++		printf("BERGAMOTA REBOOT: PSCI SYSTEM_RESET returned, PS_HOLD\n");
++	}
+ 	*sr_pshold = 0;
+ 	__asm__ volatile ("dsb sy" ::: "memory");
+ 	delay(2000 * 1000);

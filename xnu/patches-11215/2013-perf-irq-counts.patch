@@ -1,0 +1,75 @@
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -34,6 +34,13 @@
+ #include <arm/rtclock.h>
+ #include <arm/trap_internal.h> /* for IS_ARM_GDB_TRAP() et al */
+ #include <arm/machine_cpu.h>
++#if defined(BERGAMOTA)
++/*
++ * 2013: interrupts taken per CPU and INTID (bsd/dev/bergamota_cpufreq.c logs the busiest sources every 10 s, to find
++ * what keeps CPU0 busy on an idle OnePlus 6). Plain increments: each CPU writes only its own row.
++ */
++uint32_t bergamota_irq_count[8][1024];
++#endif
+ #include <arm64/proc_reg.h>
+ #include <arm64/machine_machdep.h>
+ #include <arm64/monotonic.h>
+@@ -2523,6 +2530,9 @@
+ 	if (intid >= 1020 && intid <= 1023) {
+ 		return; /* spurious */
+ 	}
++	if (cdp->cpu_number < 8) {
++		bergamota_irq_count[cdp->cpu_number][intid & 1023]++;
++	}
+ 	if (intid == bergamota_vtimer_intid) {
+ 		sleh_interrupt_handler_prologue(state, DBG_INTR_TYPE_TIMER);
+ 		cdp->cpu_decrementer = -1; /* Large */
+diff --git a/bsd/dev/bergamota_cpufreq.c b/bsd/dev/bergamota_cpufreq.c
+--- a/bsd/dev/bergamota_cpufreq.c
++++ b/bsd/dev/bergamota_cpufreq.c
+@@ -512,6 +512,44 @@
+ 	}
+ 	prev_abs = now;
+ 	printf("%s\n", line);
++	/* 2013: interrupts per CPU over the period, and CPU0's five busiest INTIDs */
++	extern uint32_t bergamota_irq_count[8][1024];
++	static uint32_t prev_tot[8], prev0[1024];
++	n = snprintf(line, sizeof(line), "BERGAMOTA PERF: irqs/10s");
++	for (unsigned c = 0; c < cf_ncpus && c < 8; c++) {
++		uint32_t tot = 0;
++		for (unsigned i = 0; i < 1024; i++) {
++			tot += bergamota_irq_count[c][i];
++		}
++		n += snprintf(line + n, sizeof(line) - n, " c%u=%u", c, tot - prev_tot[c]);
++		prev_tot[c] = tot;
++		if (n >= sizeof(line)) {
++			break;
++		}
++	}
++	if (n < sizeof(line)) {
++		n += snprintf(line + n, sizeof(line) - n, " | c0 top:");
++	}
++	static uint32_t delta[1024];
++	for (unsigned i = 0; i < 1024; i++) {
++		uint32_t v = bergamota_irq_count[0][i];
++		delta[i] = v - prev0[i];
++		prev0[i] = v;
++	}
++	for (unsigned k = 0; k < 5 && n < sizeof(line); k++) {
++		unsigned best = 0;
++		for (unsigned i = 1; i < 1024; i++) {
++			if (delta[i] > delta[best]) {
++				best = i;
++			}
++		}
++		if (delta[best] == 0) {
++			break;
++		}
++		n += snprintf(line + n, sizeof(line) - n, " %u:%u", best, delta[best]);
++		delta[best] = 0;
++	}
++	printf("%s\n", line);
+ }
+ 
+ static void

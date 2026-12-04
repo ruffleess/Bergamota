@@ -335,7 +335,10 @@ def build(seed=None, qemu=False, highmem=False, board='sweet', display_scale=3, 
     # (D22AP: 2, no Home button; absent = 0 = Home-button device).
     buttons = node('buttons', [
         ph(),
-        ('button-names', cstr('volup') + cstr('voldown') + cstr('hold')),
+        # 'ringerab' (D22AP's ring/silent switch): only boards that report one (the OnePlus 6
+        # alert slider, bergamota_keys.c), so MobileGestalt/SpringBoard take the ringer events.
+        ('button-names', cstr('volup') + cstr('voldown') + cstr('hold') +
+         (cstr('ringerab') if board == 'enchilada' else b'')),
         ('home-button-type', u32(2)),
         ('opposed-power-vol-buttons', u32(1)),
     ])

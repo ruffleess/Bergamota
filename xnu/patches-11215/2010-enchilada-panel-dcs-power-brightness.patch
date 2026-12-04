@@ -230,10 +230,7 @@ diff --git a/iokit/Kernel/arm/BergamotaFramebuffer.cpp b/iokit/Kernel/arm/Bergam
 +		bool ok = dsiTx(0x05, off, 1);
 +		IOLog("BERGAMOTA FB: panel dark: brightness 0 %s, display off %s\n", zok ? "sent" : "FAILED", ok ? "sent" : "FAILED");
 +		fDcsOff = ok || fDcsOff;
-+		if (ok) {
-+			fBlPos = 0;
-+		}
-+		return ok;
++		return ok;      /* fBlPos is blSet's (iOS's logical state): a dark panel at brightness 0 is still "on" there */
 +	}
 +	uint32_t lvl = ((uint32_t)fBlRaw[0] * 1023u + 2047u) / 4095u;
 +	if (lvl < 2) {
@@ -277,6 +274,9 @@ diff --git a/iokit/Kernel/arm/BergamotaFramebuffer.cpp b/iokit/Kernel/arm/Bergam
 +		}
 +		bool on = (w & 0x10000u) != 0;
 +		fb->fBlRaw[0] = fb->fBlRaw[1] = (uint16_t)(w & 0xfffu);
++		if (!on && fb->fDcsOff) {
++			continue;       /* already dark: nothing to send */
++		}
 +		bool ok = fb->dcsSet(on);
 +		static uint32_t logged;
 +		if (!ok || logged++ < 32) {

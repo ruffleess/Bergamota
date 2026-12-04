@@ -1,0 +1,322 @@
+diff --git a/bsd/dev/bergamota_touch.c b/bsd/dev/bergamota_touch.c
+--- a/bsd/dev/bergamota_touch.c
++++ b/bsd/dev/bergamota_touch.c
+@@ -107,6 +107,16 @@
+ 	49, 50, 1, 125, 99, 1080, 2280, false, {88, 125},
+ };
+ static const struct touch_board *tb = &touch_bergamota;
++/*
++ * 2008: OnePlus 6 fuel gauge, TI bq27411 at 0x55 on QUP wrap1 SE2 (i2c@a88000, 100 kHz; gcc-sdm845
++ * qupv3_wrap1_s2: RCG 0x18278, branch 0x18274, vote bit 24; pinctrl-sdm845 gpio55/56 = qup10, mux 1).
++ * Read-only (standard commands of Linux bq27xxx_battery.c bq27421_regs), every 10 s from the touch
++ * thread, which switches tb/st.se to this engine around each read. Published by bergamota_fg_get().
++ */
++static const struct touch_board fg_enchilada = {
++	"SE2", 0x00a88000u, 0x18278u, (0x0fu << 18) | (1u << 24), 0x18274u,
++	55, 56, 1, 0, 0, 0, 0, false, {0, 0},
++};
+ /* GT9896 is Yellowstone in Xiaomi bergamota-r-oss, not the Berlin protocol. */
+ #define GOODIX_PID_REG   0x4022u
+ #define GOODIX_EVENT_REG 0x4180u
+@@ -156,6 +166,18 @@
+ } st;
+ static int touch_sleep_chan;
+ 
++static struct {
++	vm_offset_t se;
++	bool ok;
++	unsigned errors;
++} fg;
++static volatile struct {
++	uint32_t gen;            /* odd while being written */
++	int soc, mv, ma, temp_dc, rc, fcc;
++	unsigned flags;
++} fg_pub;
++int bergamota_fg_get(int *soc, int *mv, int *ma, int *temp_dc, int *rc, int *fcc, unsigned *flags);
++
+ static uint32_t
+ touch_rd(vm_offset_t base, uint32_t off)
+ {
+@@ -1501,6 +1523,134 @@
+ 	return true;
+ }
+ 
++/* Run the shared I2C code on the fuel gauge's engine: swap the board and SE mapping in and out. */
++static const struct touch_board *fg_saved_tb;
++static vm_offset_t fg_saved_se;
++static bool fg_saved_dead;
++
++static void
++fg_enter(void)
++{
++	fg_saved_tb = tb;
++	fg_saved_se = st.se;
++	fg_saved_dead = st.dead;
++	tb = &fg_enchilada;
++	st.se = fg.se;
++	st.dead = false;
++}
++
++static bool
++fg_leave(void)
++{
++	bool dead = st.dead;
++	tb = fg_saved_tb;
++	st.se = fg_saved_se;
++	st.dead = fg_saved_dead;
++	return !dead;
++}
++
++static int
++fg_word(uint8_t cmd, int *out, bool is_signed)
++{
++	uint8_t b[2] = {0, 0};
++	int err = touch_read(0x55, cmd, false, b, 2);
++	if (!err) {
++		unsigned v = (unsigned)b[0] | ((unsigned)b[1] << 8);
++		*out = is_signed ? (int)(int16_t)v : (int)v;
++	}
++	return err;
++}
++
++static void
++fg_poll(bool log)
++{
++	int temp = 0, mv = 0, flags = 0, ma = 0, rc = 0, fcc = 0, soc = 0;
++	fg_enter();
++	int err = fg_word(0x02, &temp, false) | fg_word(0x04, &mv, false) | fg_word(0x06, &flags, false) |
++	    fg_word(0x10, &ma, true) | fg_word(0x0c, &rc, false) | fg_word(0x0e, &fcc, false) |
++	    fg_word(0x1c, &soc, false);
++	bool alive = fg_leave();
++	if (err || !alive || mv < 2500 || mv > 4600 || soc > 100) {
++		if ((fg.errors++ % 30u) == 0) {
++			printf("BERGAMOTA FG: read failed err=%d alive=%d mv=%d soc=%d (%u failures)\n", err, alive, mv, soc, fg.errors);
++		}
++		if (!alive) {
++			fg.ok = false;   /* the engine needs a reset we do not do: stop touching it */
++			printf("BERGAMOTA FG: SE2 stuck; fuel gauge polling stopped\n");
++		}
++		return;
++	}
++	fg.errors = 0;
++	fg_pub.gen++;
++	__asm__ volatile("dmb ish" ::: "memory");
++	fg_pub.soc = soc;
++	fg_pub.mv = mv;
++	fg_pub.ma = ma;
++	fg_pub.temp_dc = temp - 2732;     /* 0.1 K -> 0.1 degC */
++	fg_pub.rc = rc;
++	fg_pub.fcc = fcc;
++	fg_pub.flags = (unsigned)flags;
++	__asm__ volatile("dmb ish" ::: "memory");
++	fg_pub.gen++;
++	if (log) {
++		printf("BERGAMOTA FG: soc=%d%% mv=%d ma=%d temp=%d.%d C rc=%d fcc=%d mAh flags=%#x\n",
++		    soc, mv, ma, (temp - 2732) / 10, ((temp - 2732) % 10 + 10) % 10, rc, fcc, flags);
++	}
++}
++
++static void
++fg_setup(void)
++{
++	fg.se = ml_io_map(fg_enchilada.se_pa, 0x4000);
++	if (!fg.se) {
++		printf("BERGAMOTA FG: SE2 mapping failed\n");
++		return;
++	}
++	uint32_t c55 = touch_rd(st.gpio, TOUCH_GPIO_CFG(55)), c56 = touch_rd(st.gpio, TOUCH_GPIO_CFG(56));
++	uint32_t ifdis = touch_rd(fg.se, 0x64);
++	printf("BERGAMOTA FG: SE2 fw=%#x if-disable=%#x gpio55=%#x gpio56=%#x\n", touch_rd(fg.se, SE_FW), ifdis, c55, c56);
++	if (ifdis & 1u) {
++		printf("BERGAMOTA FG: SE2 is GSI-only; fuel gauge not read\n");
++		return;
++	}
++	if (((c55 >> 2) & 0xfu) != 1u || ((c56 >> 2) & 0xfu) != 1u) {
++		/* DT qup-i2c10-default-state: function qup10, 2 mA, bias-disable */
++		touch_gpio(55, 1, 0, 0, false, false);
++		touch_gpio(56, 1, 0, 0, false, false);
++	}
++	fg_enter();
++	bool ok = touch_clocks() && touch_se_init();
++	ok = fg_leave() && ok;
++	if (!ok) {
++		printf("BERGAMOTA FG: SE2 setup failed; fuel gauge not read\n");
++		return;
++	}
++	fg.ok = true;
++	fg_poll(true);
++}
++
++int
++bergamota_fg_get(int *soc, int *mv, int *ma, int *temp_dc, int *rc, int *fcc, unsigned *flags)
++{
++	for (int tries = 0; tries < 4; tries++) {
++		uint32_t g = fg_pub.gen;
++		if (g == 0 || (g & 1u)) {
++			if (g == 0) {
++				return ENXIO;
++			}
++			continue;
++		}
++		__asm__ volatile("dmb ish" ::: "memory");
++		*soc = fg_pub.soc; *mv = fg_pub.mv; *ma = fg_pub.ma; *temp_dc = fg_pub.temp_dc;
++		*rc = fg_pub.rc; *fcc = fg_pub.fcc; *flags = fg_pub.flags;
++		__asm__ volatile("dmb ish" ::: "memory");
++		if (fg_pub.gen == g) {
++			return 0;
++		}
++	}
++	return EAGAIN;
++}
++
+ static void
+ touch_thread(void *arg, wait_result_t result)
+ {
+@@ -1591,8 +1741,15 @@
+ 	    st.kind == TOUCH_RMI4 ? "Synaptics RMI4" :
+ 	    st.kind == TOUCH_GOODIX ? "GT9896 Yellowstone" : "Focaltech 54:52",
+ 	    tb->w, tb->h, touch_poll_ms, bb_half_us, st.irq_hint);
+-	unsigned errors = 0, ticks = 0;
++	unsigned errors = 0, ticks = 0, fg_ticks = 0;
++	if (tb == &touch_enchilada) {
++		fg_setup();
++	}
+ 	while (!st.dead) {
++		/* fuel gauge every ~10 s, a log line every ~5 min */
++		if (fg.ok && (++fg_ticks % (10000u / touch_poll_ms)) == 0) {
++			fg_poll((fg_ticks % (300000u / touch_poll_ms)) == 0);
++		}
+ 		/* Optional IRQ hint still reads every 100ms, and always while down. */
+ 		/* sweet's IRQ lines idle high (low = report pending); NT36672A pulses high. */
+ 		bool irq_level = touch_rd(touch_pin_base(tb->irq), TOUCH_GPIO_IO(tb->irq)) & 1u;
+diff --git a/iokit/Kernel/arm/BergamotaBattery.cpp b/iokit/Kernel/arm/BergamotaBattery.cpp
+--- a/iokit/Kernel/arm/BergamotaBattery.cpp
++++ b/iokit/Kernel/arm/BergamotaBattery.cpp
+@@ -22,6 +22,11 @@
+  * HUD (patch 0213, bergamota_battery_hud): two words written by publish(), read without a lock.
+  */
+ static volatile int bergamota_batt_percent = -1, bergamota_batt_ma;
++/* 2008: design capacity (DT nominal: Poco F1 5020 mAh, OnePlus 6 3300 mAh) and the last measured temperature (0.01 C) */
++static unsigned bergamota_batt_design = 5020;
++static unsigned bergamota_batt_temp = 2500;
++/* bsd/dev/bergamota_touch.c (2008): OnePlus 6 bq27411 readings */
++extern "C" int bergamota_fg_get(int *soc, int *mv, int *ma, int *temp_dc, int *rc, int *fcc, unsigned *flags);
+ extern "C" int bergamota_battery_hud(int *percent, int *ma);
+ extern "C" int
+ bergamota_battery_hud(int *percent, int *ma)
+@@ -54,6 +59,7 @@
+ 	static IOReturn stopPolling(OSObject *owner, void *, void *, void *, void *);
+ 	static bool readWord(unsigned address, uint16_t *value, unsigned sid = 0);
+ 	void pollBeryllium(void);
++	void pollEnchilada(void);
+ 	static unsigned estimatePercent(unsigned mv);
+ };
+ OSDefineMetaClassAndStructors(BergamotaBattery, IOPMPowerSource);
+@@ -126,7 +132,7 @@
+ 	 * CurrentCapacity as a percentage (BatteryCenter, SpringBoard's status bar
+ 	 * item, powerd's "Current Capacity") saw 5020 here. DT nominal = 5020 mAh.
+ 	 */
+-	const unsigned capacity = (5020u * percent + 50u) / 100u;
++	const unsigned capacity = (bergamota_batt_design * percent + 50u) / 100u;
+ 	bergamota_batt_ma = ma;
+ 	bergamota_batt_percent = (int)percent;
+ 	setBatteryInstalled(true);
+@@ -145,7 +151,7 @@
+ 	putBool("FullyCharged", full);
+ 	putBool("built-in", true);
+ 	putBool("CapacityEstimated", !measured);
+-	putNumber("NominalChargeCapacity", 5020);
++	putNumber("NominalChargeCapacity", bergamota_batt_design);
+ 	putNumber("AppleRawBatteryVoltage", mv);
+ 	putNumber("DesignCycleCount9C", 500);
+ 	putNumber("PermanentFailureStatus", 0);
+@@ -160,8 +166,8 @@
+ 		OSDictionary *bd = OSDictionary::withCapacity(8);
+ 		if (bdKey && bd) {
+ 			struct { const char *k; UInt32 v; } items[] = {
+-				{"CycleCount", 0}, {"DesignCapacity", 5020}, {"StateOfCharge", percent},
+-				{"Voltage", mv}, {"MaxCapacity", 5020}, {"NominalChargeCapacity", 5020},
++				{"CycleCount", 0}, {"DesignCapacity", bergamota_batt_design}, {"StateOfCharge", percent},
++				{"Voltage", mv}, {"MaxCapacity", bergamota_batt_design}, {"NominalChargeCapacity", bergamota_batt_design},
+ 				{"Flags", 0}, {"ResScale", 1},
+ 			};
+ 			for (unsigned i = 0; i < sizeof(items) / sizeof(items[0]); i++) {
+@@ -214,11 +220,11 @@
+ 	}
+ 	putBool("AppleRawExternalConnected", external);
+ 	putNumber("AppleRawCurrentCapacity", capacity);
+-	putNumber("AppleRawMaxCapacity", 5020);
+-	putNumber("DesignCapacity", 5020);
++	putNumber("AppleRawMaxCapacity", bergamota_batt_design);
++	putNumber("DesignCapacity", bergamota_batt_design);
+ 	putNumber("InstantAmperage", (UInt32)ma);
+ 	/* iOS battery convention: centidegrees C; fixed 25 C, NOT measured. */
+-	putNumber("Temperature", 2500);
++	putNumber("Temperature", bergamota_batt_temp);
+ 	putBool("BergamotaBatteryHardwareSampleValid", measured);
+ 	putBool("BergamotaBatteryCurrentValid", currentValid);
+ 	putBool("BergamotaBatterySOCEstimated", measured);
+@@ -232,7 +238,7 @@
+ 		const char *keys[] = {kIOBatteryCurrentChargeKey, kIOBatteryCapacityKey,
+ 		    kIOBatteryVoltageKey, kIOBatteryAmperageKey, kIOBatteryCycleCountKey,
+ 		    kIOBatteryFlagsKey};
+-		UInt32 values[] = {capacity, 5020, mv, (UInt32)ma, 0,
++		UInt32 values[] = {capacity, bergamota_batt_design, mv, (UInt32)ma, 0,
+ 		    (UInt32)(kIOBatteryInstalled | (external ? kIOBatteryChargerConnect : 0) |
+ 		    (charging ? kIOBatteryCharge : 0))};
+ 		for (unsigned i = 0; i < sizeof(values) / sizeof(values[0]); ++i) {
+@@ -350,9 +356,44 @@
+ 	publish(full ? 100 : percent, mv, ma, external, external, charging, full, true, currentValid);
+ }
+ 
++/*
++ * 2008, OnePlus 6: the PMI8998 FG is disabled in the DT; a TI bq27411 (I2C, read by bergamota_touch.c)
++ * keeps a calibrated state of charge. Plug and charge state come from the PMI8998 SMB2 charger (SID 2),
++ * as on the Poco F1. bq27411 AverageCurrent: positive = charging, mA (bq27xxx_battery.c).
++ */
++void
++BergamotaBattery::pollEnchilada(void)
++{
++	int soc = 0, mv = 0, ma = 0, temp = 0, rc = 0, fcc = 0;
++	unsigned flags = 0;
++	uint8_t usb = 0, charger = 0;
++	static bool fg_seen;
++	bool valid = fReal && bergamota_fg_get(&soc, &mv, &ma, &temp, &rc, &fcc, &flags) == 0 &&
++	    !bergamota_spmi_read(2, 0x1310, &usb) && !bergamota_spmi_read(2, 0x1006, &charger);
++	if (!valid) {
++		if (!fg_seen) {
++			publish(100, 4200, 0, true, true, false, true, false, false);
++		}
++		return;
++	}
++	fg_seen = true;
++	if (temp > -400 && temp < 900) {
++		bergamota_batt_temp = (unsigned)(temp * 10);
++	}
++	bool external = (usb & 0x10u) != 0;          /* USBIN_PLUGIN_RT_STS */
++	unsigned state = charger & 7u;
++	bool full = external && ((flags & (1u << 9)) || state == 5);   /* bq27411 FC, or TERMINATE_CHARGE */
++	bool charging = external && !full && state >= 1 && state <= 4 && ma > 0;
++	publish(full ? 100 : (unsigned)soc, (unsigned)mv, ma, external, external, charging, full, true, true);
++}
++
+ void
+ BergamotaBattery::poll(void)
+ {
++	if (fReal && bergamota_board_is("oneplus,enchilada")) {
++		pollEnchilada();
++		return;
++	}
+ 	if (fReal && bergamota_board_beryllium()) {
+ 		pollBeryllium();
+ 		return;
+@@ -416,6 +457,9 @@
+ 	int real = 0;
+ 	(void)PE_parse_boot_argn("bergamotabattery", &real, sizeof(real));
+ 	fReal = real == 1 && bergamota_spmi_init() == 0;
++	if (bergamota_board_is("oneplus,enchilada")) {
++		bergamota_batt_design = 3300;   /* sdm845-oneplus-common battery: charge-full-design 3300 mAh */
++	}
+ 	/* Publish a complete source BEFORE registerService wakes powerd. */
+ 	poll();
+ 	if (fReal) {

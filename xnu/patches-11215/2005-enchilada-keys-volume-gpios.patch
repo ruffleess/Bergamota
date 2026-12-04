@@ -1,17 +1,18 @@
 diff --git a/bsd/dev/bergamota_keys.c b/bsd/dev/bergamota_keys.c
 --- a/bsd/dev/bergamota_keys.c
 +++ b/bsd/dev/bergamota_keys.c
-@@ -3,6 +3,9 @@
+@@ -3,6 +3,10 @@
   * See hw-report.md: volume-up is PM6150L SID 4, NOT PM6150 SID 0.
   * Poco F1 (beryllium): power/RESIN on PM8998 PON (SID 0, same block),
   * volume-up on PM8998 GPIO6 (SID 0, 0xc500; mainline gpio-keys).
 + * OnePlus 6 (enchilada): power on PM8998 PON, RESIN not wired; volume-up
-+ * on PM8998 GPIO7 (0xc600), volume-down on GPIO6 (0xc500) (mainline
-+ * sdm845-oneplus-common gpio-keys: pm8998_gpios 6 and 5, active low).
++ * on PM8998 GPIO6 (0xc500), volume-down on GPIO5 (0xc400) (mainline
++ * sdm845-oneplus-common gpio-keys: pm8998_gpios 6 and 5, active low; the
++ * DT numbers are 1-based, pinctrl-spmi-gpio PMIC_GPIO_PHYSICAL_OFFSET).
   * PMIC access is READ ONLY: the sole MMIO write issues EXT_READL on an
   * observer channel. No PMIC config, IRQ acknowledge or reset writes exist.
   */
-@@ -32,6 +35,8 @@
+@@ -32,6 +36,8 @@
  static vm_offset_t keys_core, keys_obs, keys_cnfg;
  static uint16_t keys_pon_apid = KEYS_NO_APID, keys_gpio_apid = KEYS_NO_APID;
  static uint16_t keys_gpio_base = 0xc100u, keys_gpio_ppid = 0x4c1u;
@@ -20,7 +21,7 @@ diff --git a/bsd/dev/bergamota_keys.c b/bsd/dev/bergamota_keys.c
  static uint32_t keys_version, keys_last_status;
  static bool keys_started;
  static int keys_sleep_chan;
-@@ -104,10 +109,12 @@
+@@ -104,10 +110,12 @@
  	(void)arg;
  	(void)result;
  	for (;;) {
@@ -35,7 +36,7 @@ diff --git a/bsd/dev/bergamota_keys.c b/bsd/dev/bergamota_keys.c
  		if (!pok || !gok) {
  			if ((errors++ % 250u) == 0) {
  				printf("BERGAMOTA KEYS: read error pon-ok=%d gpio-ok=%d arb-status=%#x\n",
-@@ -117,7 +124,7 @@
+@@ -117,7 +125,7 @@
  			errors = 0;
  		}
  		for (int k = 0; k < 3; ++k) {
@@ -44,21 +45,21 @@ diff --git a/bsd/dev/bergamota_keys.c b/bsd/dev/bergamota_keys.c
  				state[k] = now[k];
  				printf("BERGAMOTA KEYS: key=%d down=%d pon=%#x gpio=%#x\n",
  				    k, state[k], pon, gpio);
-@@ -142,7 +149,12 @@
+@@ -142,7 +150,12 @@
  		printf("BERGAMOTA KEYS: disabled (bergamotakeys=0)\n");
  		return;
  	}
 -	if (bergamota_board_beryllium()) {
 +	if (bergamota_board_is("oneplus,enchilada")) {
-+		keys_gpio_base = 0xc600u;       /* volume-up: PM8998 GPIO7 */
-+		keys_gpio_ppid = 0x0c6u;
-+		keys_gpio2_base = 0xc500u;      /* volume-down: PM8998 GPIO6 */
-+		keys_gpio2_ppid = 0x0c5u;
++		keys_gpio_base = 0xc500u;       /* volume-up: PM8998 GPIO6 */
++		keys_gpio_ppid = 0x0c5u;
++		keys_gpio2_base = 0xc400u;      /* volume-down: PM8998 GPIO5 */
++		keys_gpio2_ppid = 0x0c4u;
 +	} else if (bergamota_board_beryllium()) {
  		keys_gpio_base = 0xc500u;
  		keys_gpio_ppid = 0x0c5u;
  	}
-@@ -179,6 +191,22 @@
+@@ -179,6 +192,22 @@
  		printf("BERGAMOTA KEYS: volume-up GPIO not confirmed enabled as input; volume-up withheld, PMIC unchanged\n");
  		keys_gpio_apid = KEYS_NO_APID;
  	}

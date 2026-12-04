@@ -8,7 +8,7 @@
 #   changed bergamotacharger=1 (read-only: the beryllium ICL/FCC values are not for this battery),
 #           bergamotabattery=0 (the OnePlus 6 gauge is a bq27411 on I2C, not the PMI8998 FG), no DDR vote
 #   touch   Synaptics S3706 RMI4 (patch 2004); TOUCHLOG=0 drops the per-frame trace
-#   keys    power (PM8998 PON), volume up/down PM8998 GPIO7/6, read-only (patch 2005)
+#   keys    power (PM8998 PON), volume up/down PM8998 GPIO6/5, read-only (patch 2005)
 #   off     GPU (GPU=1), modem, DSPs,
 #           Wi-Fi, BT, sensors; bergamotapanicreboot=0 and no watchdog so a panic stays on screen
 #   display bergamotafb_keepon=1: no input yet, so display-off requests are ignored (lock screen stays visible);
